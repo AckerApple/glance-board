@@ -36,7 +36,7 @@ export const ICloudCalendarControls = tag(() =>
         label.attr("for", "icloudAppleId")("Apple ID email"),
         input
           .id("icloudAppleId")
-          .name("appleId")
+          .attr("name", "appleId")
           .type("email")
           .attr("autocomplete", "username")
           .attr("placeholder", "you@example.com")
@@ -45,7 +45,7 @@ export const ICloudCalendarControls = tag(() =>
         label.attr("for", "icloudAppPassword")("App-specific password"),
         input
           .id("icloudAppPassword")
-          .name("appSpecificPassword")
+          .attr("name", "appSpecificPassword")
           .type("password")
           .attr("autocomplete", "current-password")
           .attr("placeholder", "xxxx-xxxx-xxxx-xxxx")
@@ -62,7 +62,7 @@ export const ICloudCalendarControls = tag(() =>
         select
           .id("icloudCalendarSelect")
           .class`calendar-select-control`
-          .name("calendarIds")
+          .attr("name", "calendarIds")
           .attr("multiple", true)
           .attr("size", 5)
           .disabled((_: unknown) => Boolean(state?.busy || !status.connected))(
@@ -71,7 +71,7 @@ export const ICloudCalendarControls = tag(() =>
         input
           .id("icloudEventShowCount")
           .class`event-count-control`
-          .name("eventShowCount")
+          .attr("name", "eventShowCount")
           .type("number")
           .attr("min", "1")
           .attr("max", "10")

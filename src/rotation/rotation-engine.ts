@@ -15,6 +15,7 @@ interface CachedCard {
 
 export class RotationEngine {
   private activeIndex = 0;
+  private transientCard: (() => NormalizedDisplayCard | undefined) | undefined;
   private revision = 0;
   private readonly calendarReports = new Map<string, { detail: string; at: number }>();
   private latestCards: NormalizedDisplayCard[] = [];
@@ -29,6 +30,10 @@ export class RotationEngine {
     private readonly nowMs = () => Date.now()
   ) {}
 
+  setTransientCard(provider: () => NormalizedDisplayCard | undefined): void {
+    this.transientCard = provider;
+  }
+
   async refresh(): Promise<RotationDisplayState> {
     const revision = this.revision;
     const config = await this.loadConfig();
@@ -36,6 +41,8 @@ export class RotationEngine {
     const nowMs = this.nowMs();
     const cards = (await Promise.all(enabledItems.map((item) => this.resolveForRotation(item, nowMs)))).filter((card): card is NormalizedDisplayCard => Boolean(card));
     if (revision !== this.revision) return this.refresh();
+    const transient = this.transientCard?.();
+    if (transient && !cards.some(card => card.id === transient.id)) cards.push(transient);
     this.latestCards = cards;
     this.activeIndex = normalizeIndex(this.activeIndex, cards.length);
     const lastUpdated = new Date(nowMs).toISOString();
@@ -89,7 +96,7 @@ export class RotationEngine {
     for (const [id, cached] of this.cache) {
       if (matches(cached.item)) this.cache.delete(id);
     }
-    this.latestCards = this.latestCards.filter(card => !matches(card));
+    this.latestCards = this.latestCards.filter(card => card.type === "sleep-countdown" || !matches({ ...card, type: card.type }));
     this.activeIndex = normalizeIndex(this.activeIndex, this.latestCards.length);
   }
 
@@ -210,7 +217,7 @@ function errorDetail(error: unknown): string {
   return `${error.message}${cause}`;
 }
 
-function isCalendar(item: DisplayItemConfig): boolean {
+function isCalendar(item: Pick<NormalizedDisplayCard, "type">): boolean {
   return item.type === "google-calendar-next-event" || item.type === "icloud-calendar-next-event";
 }
 

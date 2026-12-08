@@ -11,6 +11,7 @@ class FakeDisplay implements DotMatrixDisplayHardware {
   disconnectCalls = 0;
   onDisconnect: (() => void) | undefined;
   sendMatrixImpl: () => Promise<void> = async () => undefined;
+  frames: PixelMatrix[] = [];
 
   async connect(): Promise<void> {
     this.connectCalls += 1;
@@ -27,6 +28,7 @@ class FakeDisplay implements DotMatrixDisplayHardware {
   }
 
   async sendMatrix(_matrix: PixelMatrix, _label?: string): Promise<void> {
+    this.frames.push(_matrix);
     await this.sendMatrixImpl();
   }
 
@@ -114,6 +116,40 @@ test("failed send disconnects display and leaves reconnect eligible", async () =
   assert.equal(status.status, "error");
   assert.equal(fake.disconnectCalls, 1);
   assert.equal(controller.isConnectedOrSending(), false);
+});
+
+test("scheduled sleep blanks after an in-flight send, suppresses queued sends, and reblanks reconnects", async () => {
+  const fake = new FakeDisplay();
+  const controller = createController(fake);
+  await controller.connect();
+  controller.setAutoSend(true);
+  controller.setIntensity(0.6);
+  let release = () => {};
+  fake.sendMatrixImpl = () => new Promise<void>(resolve => { release = resolve; });
+  const inFlight = controller.sendGame(testGame());
+  await Promise.resolve();
+  const queued = controller.sendGame(testGame());
+  const sleeping = controller.setSleeping(true);
+  fake.sendMatrixImpl = async () => {};
+  release();
+  await Promise.all([inFlight, queued, sleeping]);
+
+  assert.equal(fake.frames.length, 2);
+  assert.ok(fake.frames[0].flat().some(pixel => pixel !== "off"));
+  assert.ok(fake.frames[1].flat().every(pixel => pixel === "off"));
+  assert.equal(controller.snapshot().sleeping, true);
+  fake.triggerUnexpectedDisconnect();
+  await controller.connect();
+  assert.equal(fake.frames.length, 3);
+  assert.ok(fake.frames[2].flat().every(pixel => pixel === "off"));
+  await controller.setSleeping(true);
+  assert.equal(fake.frames.length, 3);
+
+  await controller.setSleeping(false);
+  await controller.sendGame(testGame());
+  assert.ok(fake.frames[3].flat().some(pixel => pixel !== "off"));
+  assert.equal(controller.snapshot().intensity, 0.6);
+  assert.equal(controller.snapshot().autoSend, true);
 });
 
 function createController(fake: FakeDisplay): DotMatrixController {

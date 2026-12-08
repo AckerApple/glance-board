@@ -3,6 +3,7 @@ import { SportsSettingsService, FAVORITE_TEAMS, isSportsItem, isSportsLeague } f
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { DotMatrixController } from "./display.js";
+import { SleepSchedule, SleepScheduleError } from "./sleep-schedule.js";
 import { fetchNbaDisplayState, formatNextGameForDisplay } from "../providers/espn.js";
 import { calendarFailure, CalendarRequestError } from "../providers/calendar-error.js";
 import { GoogleCalendarService, NotConfiguredError } from "../providers/google-calendar-service.js";
@@ -11,6 +12,7 @@ import { ICloudCalendarService } from "../providers/icloud-calendar-service.js";
 import { BrowserSettingsService } from "../providers/browser-settings-service.js";
 import { renderDisplayCardPreviewMatrix, renderNbaDisplayModeToMatrix, renderNbaGameToMatrix, renderNbaNextGameToMatrix } from "../matrix/matrix.js";
 import { RotationEngine } from "../rotation/rotation-engine.js";
+import { sleepCountdownCard } from "../rotation/sleep-countdown-card.js";
 import { NbaDisplayMode, NbaDisplayState, NbaScoreResponse, NormalizedDisplayCard, NormalizedGameScore, RotationDisplayState } from "../rotation/types.js";
 import { cleanupOrphanedCalendarItems, setDisplayItemCategory, setDisplayItemEnabled } from "../rotation/display-config.js";
 import { logWithClock } from "../hardware/logging.js";
@@ -30,7 +32,10 @@ export interface RotatingDisplayServer {
   close: () => Promise<void>;
 }
 
-export async function startRotatingDisplayServer(port: number): Promise<RotatingDisplayServer> {
+export async function startRotatingDisplayServer(
+  port: number,
+  options: { display?: DotMatrixController; now?: () => Date } = {}
+): Promise<RotatingDisplayServer> {
   await cleanupOrphanedCalendarItems();
   const vite = await createViteDevServer();
   let latestState: NbaDisplayState | undefined;
@@ -38,6 +43,8 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
   let calendarRevision = 0;
   let sendingCard: NormalizedDisplayCard | undefined;
   let activeCardId: string | undefined;
+  let announcedSleepAt: number | undefined;
+  let resumeAfterCountdownId: string | undefined;
   let rotationPaused = false;
   let rotationTimer: NodeJS.Timeout | undefined;
   let rotationTickInFlight = false;
@@ -53,11 +60,19 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
   const googleCalendar = new GoogleCalendarService(port);
   const icloudCalendar = new ICloudCalendarService();
   const locationService = new LocationService();
-  const display = new DotMatrixController({
+  const display = options.display ?? new DotMatrixController({
     deviceName: process.env.LED_DEVICE_NAME ?? "CoolLEDUX-01DF",
     deviceId: process.env.LED_DEVICE_ID
   });
   const browserSettings = new BrowserSettingsService();
+  const sleepSchedule = new SleepSchedule(options.now);
+  await sleepSchedule.load();
+  const currentCountdown = () => {
+    const countdown = sleepSchedule.countdown();
+    return countdown ? sleepCountdownCard(countdown) : undefined;
+  };
+  rotationEngine.setTransientCard(currentCountdown);
+  await display.setSleeping(sleepSchedule.status().sleeping);
   const sportsSettings = new SportsSettingsService();
   await sportsSettings.initialize();
 
@@ -139,6 +154,7 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
       logVerbose("⏸️", "rotation off");
       return;
     }
+    if (display.isSleeping()) return;
     if (rotationPaused) {
       logVerbose("⏸️", "rotation paused");
       return;
@@ -155,6 +171,7 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
   };
 
   const tickBackendRotation = async () => {
+    if (display.isSleeping()) return;
     if (rotationTickInFlight || !display.isAutoSendEnabled() || rotationPaused || !display.isReadyToSend()) {
       logVerbose("⏭️", rotationSkipReason(rotationTickInFlight, display.isAutoSendEnabled(), rotationPaused, display.isReadyToSend()));
       if (!display.isReadyToSend()) scheduleReconnect(0);
@@ -168,18 +185,29 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
     let completedSuccessfully = false;
     try {
       const [state, rotation] = await Promise.all([fetchNbaDisplayStateSafe(latestState), rotationEngine.refresh()]);
-      if (revision !== calendarRevision) return;
+      if (revision !== calendarRevision || display.isSleeping()) return;
       latestState = state;
       latestRotation = rotation;
       const currentCard = activeCardId ? rotation.cards.find((candidate) => candidate.id === activeCardId) : undefined;
-      const card = rotationEngine.nextAfter(activeCardId) ?? rotation.activeCard;
+      const warning = rotation.cards.some(candidate => candidate.type === "sleep-countdown") ? currentCountdown() : undefined;
+      const planned = rotation.cards.find(candidate => candidate.id === resumeAfterCountdownId)
+        ?? rotationEngine.nextAfter(activeCardId) ?? rotation.activeCard;
+      const firstWarning = warning && warning.sleepCountdown?.sleepAt !== announcedSleepAt;
+      // Use the next regular slot for the first warning, then resume from the
+      // card that would have been next. Later warnings are ordinary slides.
+      const card = firstWarning ? warning : planned?.type === "sleep-countdown"
+        ? warning ?? rotation.cards.find(candidate => candidate.type !== "sleep-countdown") : planned;
       if (card) {
         log("✏️", currentCard && currentCard.id !== card.id ? `${currentCard.title} → ${card.title}` : card.title);
         const sendStartedAt = Date.now();
         const secondsForTick = displaySeconds(rotation.rotationSeconds);
         sendingCard = card;
-        const status = await display.sendCardTransition(currentCard?.id === card.id ? undefined : currentCard, card, paceForTick, secondsForTick);
-        if (revision !== calendarRevision) return;
+        // A board with no other slides should update the countdown directly,
+        // not run the multi-second startup animation every time it refreshes.
+        const status = card.type === "sleep-countdown" && (!currentCard || currentCard.id === card.id)
+          ? await display.sendCard(card)
+          : await display.sendCardTransition(currentCard?.id === card.id ? undefined : currentCard, card, paceForTick, secondsForTick);
+        if (revision !== calendarRevision || display.isSleeping()) return;
         log("⏱️", `sent in ${formatDelay(Date.now() - sendStartedAt)}`);
         log(status.status === "error" ? "⚠️" : "✅", status.status === "error" ? status.lastMessage ?? card.title : card.title);
         if (status.status === "error" || !display.isConnected()) {
@@ -187,6 +215,12 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
         } else {
           rotation.activeCard = card;
           activeCardId = card.id;
+          if (card.sleepCountdown) {
+            announcedSleepAt = card.sleepCountdown.sleepAt;
+            if (firstWarning && planned?.type !== "sleep-countdown") resumeAfterCountdownId = planned?.id;
+          } else {
+            resumeAfterCountdownId = undefined;
+          }
           updateRotationPass(card, rotation.cards);
           completedSuccessfully = true;
         }
@@ -253,6 +287,34 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
       });
     }
     scheduleBackendRotation();
+  };
+
+  const applySleepSchedule = () => {
+    const sleeping = sleepSchedule.isSleeping();
+    if (sleeping === display.isSleeping()) return;
+    // setSleeping changes the send gate immediately and queues the black frame
+    // behind any BLE upload that was already in flight.
+    const transition = display.setSleeping(sleeping);
+    if (sleeping) {
+      stopBackendRotation();
+      void transition.then(status => {
+        if (status.status === "error") scheduleReconnect(0);
+      }).catch(error => log("⚠️", error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    if (!rotationPaused && display.isAutoSendEnabled()) {
+      scheduleBackendRotation();
+    } else if (activeCardId && display.isConnectedOrSending()) {
+      // Wake a paused board to its held slide without resuming rotation.
+      const held = selectCard(latestRotation, activeCardId);
+      const awakeCard = held?.type === "sleep-countdown"
+        ? latestRotation?.cards.find(card => card.type !== "sleep-countdown")
+        : held;
+      if (awakeCard) {
+        activeCardId = awakeCard.id;
+        void display.sendCard(awakeCard);
+      }
+    }
   };
 
   const settings = await browserSettings.get();
@@ -437,6 +499,24 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
         }
       }
 
+      if (url.pathname === "/api/sleep-schedule") {
+        if (request.method === "POST") {
+          try {
+            await sleepSchedule.save(await readJsonBody(request));
+          } catch (error) {
+            if (!(error instanceof SleepScheduleError || error instanceof SyntaxError)) throw error;
+            sendJson(response, { error: error.message }, 400);
+            return;
+          }
+          applySleepSchedule();
+        } else if (request.method !== "GET") {
+          sendJson(response, { error: "Use GET or POST." }, 405);
+          return;
+        }
+        sendJson(response, sleepSchedule.status());
+        return;
+      }
+
       if (url.pathname === "/api/browser-settings" && request.method === "GET") {
         sendJson(response, await browserSettings.get());
         return;
@@ -491,7 +571,16 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
       if (url.pathname === "/api/display/send-current" && request.method === "POST") {
         const body = await readJsonBody(request);
         const cardId = typeof body.cardId === "string" ? body.cardId : undefined;
-        const card = selectCard(latestRotation, cardId ?? activeCardId);
+        if (display.isSleeping()) {
+          sendJson(response, { error: "The display is in scheduled sleep. To send now, turn off the schedule in Sleep Setup." }, 409);
+          return;
+        }
+        const selected = selectCard(latestRotation, cardId ?? activeCardId);
+        const card = selected?.type === "sleep-countdown" ? currentCountdown() : selected;
+        if (selected?.type === "sleep-countdown" && !card) {
+          sendJson(response, { error: "The sleep countdown is no longer active." }, 409);
+          return;
+        }
         if (card) {
           enableAutoReconnect();
           const status = await display.sendCard(card);
@@ -545,12 +634,19 @@ export async function startRotatingDisplayServer(port: number): Promise<Rotating
     }
   });
 
-  await new Promise<void>((resolve) => server.listen(port, resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, () => { server.off("error", reject); resolve(); });
+  });
   enableAutoReconnect();
+  const sleepTimer = setInterval(applySleepSchedule, 1000);
+  sleepTimer.unref();
+  const address = server.address();
 
   return {
-    url: `http://localhost:${port}`,
+    url: `http://localhost:${typeof address === "object" && address ? address.port : port}`,
     close: async () => {
+      clearInterval(sleepTimer);
       stopBackendRotation();
       stopReconnect();
       for (const client of rotationEventClients) client.end();

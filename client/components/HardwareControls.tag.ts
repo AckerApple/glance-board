@@ -15,7 +15,7 @@ export const HardwareControls = tag(() =>
       h2.id("displayTitle")(uiLabel("hardware", "Dot Matrix Hardware")),
       div.class`display-actions`(
         button.type("button").disabled((_: unknown) => Boolean(state?.busy)).onClick(actions.connectDisplay)(uiLabel("connect", "Connect")),
-        button.type("button").disabled((_: unknown) => Boolean(state?.busy)).onClick(actions.sendCurrent)(uiLabel("show", "Send Showing Item")),
+        button.type("button").disabled((_: unknown) => Boolean(state?.busy || state?.sleeping)).onClick(actions.sendCurrent)(uiLabel("show", "Send Showing Item")),
         button.type("button").disabled((_: unknown) => Boolean(state?.busy)).onClick(actions.disconnectDisplay)("Disconnect"),
         label.class`checkbox`(
           input

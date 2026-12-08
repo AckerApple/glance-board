@@ -44,7 +44,7 @@ export const GoogleCalendarPanel = tag((state: CalendarState) => {
         ),
         div.class`calendar-setup`(
           label.attr("for", "calendarSelect")("Selected calendars"),
-          select.id("calendarSelect").name("calendarIds").attr("multiple", true).attr("size", 5).onChange((event: Event) => {
+          select.id("calendarSelect").attr("name", "calendarIds").attr("multiple", true).attr("size", 5).onChange((event: Event) => {
             const control = event.target as HTMLSelectElement;
             selectedIds = Array.from(control.selectedOptions).map(option => option.value).filter(Boolean);
             void actions.selectCalendar(selectedIds);
@@ -96,11 +96,11 @@ export const GoogleCalendarPanel = tag((state: CalendarState) => {
           });
         })(
           label.attr("for", "calendarClientId")("Client ID"),
-          input.id("calendarClientId").name("clientId").type("text").attr("required", true).attr("autocomplete", "off").attr("placeholder", "...apps.googleusercontent.com")(),
+          input.id("calendarClientId").attr("name", "clientId").type("text").attr("required", true).attr("autocomplete", "off").attr("placeholder", "...apps.googleusercontent.com")(),
           label.attr("for", "calendarClientSecret")("Client Secret"),
-          input.id("calendarClientSecret").name("clientSecret").type("password").attr("required", true).attr("autocomplete", "off").attr("placeholder", "GOCSPX-...")(),
+          input.id("calendarClientSecret").attr("name", "clientSecret").type("password").attr("required", true).attr("autocomplete", "off").attr("placeholder", "GOCSPX-...")(),
           label.attr("for", "calendarRedirectUri")("Redirect URI"),
-          input.id("calendarRedirectUri").name("redirectUri").type("text").value((_: unknown) => status.redirectUri ?? "")(),
+          input.id("calendarRedirectUri").attr("name", "redirectUri").type("text").value((_: unknown) => status.redirectUri ?? "")(),
           button.type("submit").disabled((_: unknown) => Boolean(state?.busy || status.credentialsSource === "env"))("Save Google app setup")
         )
       ),

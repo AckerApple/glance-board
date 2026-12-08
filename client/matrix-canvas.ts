@@ -30,7 +30,7 @@ export function scheduleMatrixDraw(id: string, matrix: PixelMatrix, intensity: n
   });
 }
 
-export function scheduleMatrixTransitionDraw(id: string, targetKey: string | undefined, matrix: PixelMatrix, intensity: number): void {
+export function scheduleMatrixTransitionDraw(id: string, targetKey: string | undefined, matrix: PixelMatrix, intensity: number, immediate = false): void {
   // A calendar can change from an error to an event without changing its ID.
   const key = `${targetKey ?? "fallback"}:${JSON.stringify(matrix)}`;
   const state = animations.get(id) ?? {};
@@ -41,7 +41,7 @@ export function scheduleMatrixTransitionDraw(id: string, targetKey: string | und
     return;
   }
 
-  if (!isMatrix16x96(matrix) || !state.currentMatrix || !isMatrix16x96(state.currentMatrix)) {
+  if (immediate || !isMatrix16x96(matrix) || !state.currentMatrix || !isMatrix16x96(state.currentMatrix)) {
     clearAnimation(state);
     state.targetKey = key;
     state.currentMatrix = matrix;

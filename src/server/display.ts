@@ -36,6 +36,7 @@ export interface DotMatrixStatus {
   deviceId?: string;
   autoSend: boolean;
   intensity: number;
+  sleeping: boolean;
   lastMessage?: string;
   lastSentAt?: string;
 }
@@ -59,6 +60,8 @@ export class DotMatrixController {
   private lastSentAt: string | undefined;
   private autoSend = false;
   private intensity = 1;
+  private sleeping = false;
+  private blankedGeneration: number | undefined;
   private connectPromise: Promise<DotMatrixStatus> | undefined;
   private displayOperationQueue: Promise<void> = Promise.resolve();
   private operationSequence = 0;
@@ -89,6 +92,7 @@ export class DotMatrixController {
       deviceId: this.options.deviceId,
       autoSend: this.autoSend,
       intensity: this.intensity,
+      sleeping: this.sleeping,
       lastMessage: this.lastMessage,
       lastSentAt: this.lastSentAt
     };
@@ -140,6 +144,40 @@ export class DotMatrixController {
     return this.snapshot();
   }
 
+  isSleeping(): boolean {
+    return this.sleeping;
+  }
+
+  async setSleeping(value: boolean): Promise<DotMatrixStatus> {
+    if (this.sleeping === value) return this.snapshot();
+    this.sleeping = value;
+    this.blankedGeneration = undefined;
+    this.lastMessage = value ? "💤 Scheduled sleep" : "⏰ Scheduled wake";
+    if (value && this.isConnectedOrSending()) return this.blankForSleep();
+    return this.snapshot();
+  }
+
+  private async blankForSleep(): Promise<DotMatrixStatus> {
+    return this.runDisplayOperation("Scheduled sleep", async (operation) => {
+      if (!this.sleeping || !this.display.isConnected() || this.blankedGeneration === this.connectionGeneration) {
+        return this.snapshot();
+      }
+      try {
+        this.status = "sending";
+        await this.display.sendMatrix(createMatrix16x96(), "Scheduled sleep");
+        this.assertOperationCurrent(operation);
+        if (this.sleeping) this.blankedGeneration = this.connectionGeneration;
+        this.status = "connected";
+        this.lastMessage = this.sleeping ? "💤 Scheduled sleep" : "⏰ Scheduled wake";
+      } catch (error) {
+        await this.failSend("Sleep blank", error);
+        this.status = "error";
+        this.lastMessage = error instanceof Error ? error.message : String(error);
+      }
+      return this.snapshot();
+    });
+  }
+
   minimumTransitionSeconds(): number {
     if (TRANSITION_UPLOAD_MODE === "sequence") {
       return Math.ceil((DEFAULT_TRANSITION_FRAME_COUNT * TRANSITION_FRAME_DELAY_MS + FINAL_FRAME_CONFIRM_DELAY_MS) / 1000);
@@ -171,6 +209,8 @@ export class DotMatrixController {
       await this.display.connect();
       this.status = "connected";
       this.lastMessage = "✅ ⚡️ Screen connected";
+      this.blankedGeneration = undefined;
+      if (this.sleeping) return this.blankForSleep();
     } catch (error) {
       warnWithClock("⚠️ display connect failed", error instanceof Error ? error.message : error);
       await this.display.disconnect().catch(() => undefined);
@@ -195,7 +235,7 @@ export class DotMatrixController {
   }
 
   async sendGame(game: NormalizedGameScore, mode: NbaDisplayMode = "live_score"): Promise<DotMatrixStatus> {
-    return this.runDisplayOperation("NBA score", (operation) => this.sendGameNow(operation, game, mode));
+    return this.runDisplayOperation("NBA score", async (operation) => this.sleeping ? this.snapshot() : this.sendGameNow(operation, game, mode));
   }
 
   private async sendGameNow(operation: DisplayOperation, game: NormalizedGameScore, mode: NbaDisplayMode = "live_score"): Promise<DotMatrixStatus> {
@@ -217,7 +257,7 @@ export class DotMatrixController {
   }
 
   async sendCard(card: NormalizedDisplayCard): Promise<DotMatrixStatus> {
-    return this.runDisplayOperation(card.title, (operation) => this.sendCardNow(operation, card));
+    return this.runDisplayOperation(card.title, async (operation) => this.sleeping ? this.snapshot() : this.sendCardNow(operation, card));
   }
 
   private async sendCardNow(operation: DisplayOperation, card: NormalizedDisplayCard): Promise<DotMatrixStatus> {
@@ -240,7 +280,7 @@ export class DotMatrixController {
 
   async sendCardTransition(current: NormalizedDisplayCard | undefined, next: NormalizedDisplayCard, pace: TransitionPace = "normal", displaySeconds = 3): Promise<DotMatrixStatus> {
     const label = current && current.id !== next.id ? `${current.title} → ${next.title}` : next.title;
-    return this.runDisplayOperation(label, (operation) => this.sendCardTransitionNow(operation, current, next, pace, displaySeconds));
+    return this.runDisplayOperation(label, async (operation) => this.sleeping ? this.snapshot() : this.sendCardTransitionNow(operation, current, next, pace, displaySeconds));
   }
 
   private async sendCardTransitionNow(operation: DisplayOperation, current: NormalizedDisplayCard | undefined, next: NormalizedDisplayCard, pace: TransitionPace = "normal", displaySeconds = 3): Promise<DotMatrixStatus> {

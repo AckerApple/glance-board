@@ -53,6 +53,13 @@ export function renderDisplayCardToDisplayMatrix16x96(card: NormalizedDisplayCar
   if (isUpcomingSportsCard(card)) {
     return renderNextGameCardToMatrix16x96(card);
   }
+  if (card.type === "sleep-countdown") {
+    const matrix = createMatrix16x96();
+    const [title = "", remaining = ""] = card.matrixLines;
+    drawText16x96(matrix, title, 24, 0, "orange");
+    drawText16x96(matrix, remaining, 36, 8, "yellow");
+    return matrix;
+  }
   if (card.type === "date-time" || card.type === "google-calendar-next-event" || card.type === "icloud-calendar-next-event") {
     return renderDateTimeCardToMatrix16x96(card);
   }

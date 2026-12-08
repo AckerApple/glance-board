@@ -116,7 +116,8 @@ export interface CalendarDisplayData {
 export interface NormalizedDisplayCard {
   id: string;
   enabled: boolean;
-  type: DisplayItemType;
+  type: DisplayItemType | "sleep-countdown";
+  sleepCountdown?: { sleepAt: number; secondsRemaining: number };
   categoryId?: string;
   league?: SportsLeague;
   title: string;

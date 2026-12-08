@@ -6,7 +6,8 @@ export const destinations = [
   { id: "home", href: "#/", label: uiLabel("home", "Home") },
   { id: "calendars", href: "#/calendars", label: uiLabel("calendars", "Calendars") },
   { id: "sports", href: "#/sports", label: uiLabel("sports", "Sports") },
-  { id: "local-data", href: "#/local-data", label: uiLabel("local-data", "Local Data") }
+  { id: "local-data", href: "#/local-data", label: uiLabel("local-data", "Local Data") },
+  { id: "sleep", href: "#/sleep", label: uiLabel("sleep", "Sleep Setup") }
 ] as const;
 export type PageId = typeof destinations[number]["id"];
 

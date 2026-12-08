@@ -104,9 +104,12 @@ export interface DisplayStatus {
   deviceName: string;
   autoSend: boolean;
   intensity: number;
+  sleeping?: boolean;
   lastMessage?: string;
   lastSentAt?: string;
 }
+
+export type { DailySleepSchedule, SleepScheduleStatus } from "../src/server/sleep-schedule.js";
 
 export interface LocationData {
   zip?: string;

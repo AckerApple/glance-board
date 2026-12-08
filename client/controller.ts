@@ -11,7 +11,8 @@ import {
   updateHardware,
   updateICloudCalendar,
   updateLocation,
-  updateRotation
+  updateRotation,
+  updateSleepSetup
 } from "./state.js";
 import type {
   SportsTeam,
@@ -19,6 +20,8 @@ import type {
   CalendarOption,
   CalendarStatus,
   BrowserFormSettings,
+  DailySleepSchedule,
+  SleepScheduleStatus,
   DisplayStatus,
   ICloudCalendarOption,
   ICloudCalendarStatus,
@@ -55,6 +58,8 @@ export const actions = {
   sendCurrent: () => runDisplayAction("/api/display/send-current", { cardId: rotation$[0]?.currentCardId }),
   setAutoSend,
   setIntensity,
+  loadSleepSchedule,
+  saveSleepSchedule,
   saveLocation,
   detectLocation,
   refreshCalendar,
@@ -74,7 +79,7 @@ export const actions = {
 
 async function start(): Promise<void> {
   stopped = false;
-  await Promise.all([refreshDisplayStatus(), refreshLocation(), refreshCalendar(), refreshICloudCalendar(), refreshSports()]);
+  await Promise.all([refreshDisplayStatus(), refreshLocation(), refreshCalendar(), refreshICloudCalendar(), refreshSports(), loadSleepSchedule()]);
   startHardwareStatusPolling();
   await loadBrowserSettings();
   startRotationEvents();
@@ -160,7 +165,7 @@ function startHardwareStatusPolling(): void {
 
 function restartRotation(): void {
   const seconds = rotation$[0]?.payload?.rotation?.rotationSeconds ?? 5;
-  if (rotation$[0]?.paused || hardware$[0]?.autoSend) {
+  if (rotation$[0]?.paused || hardware$[0]?.sleeping || hardware$[0]?.autoSend) {
     if (rotateTimer) window.clearInterval(rotateTimer);
     rotateTimer = undefined;
     rotateSeconds = undefined;
@@ -183,7 +188,7 @@ function restartRotation(): void {
 }
 
 function showNextItem(): void {
-  if (rotation$[0]?.paused) return;
+  if (rotation$[0]?.paused || hardware$[0]?.sleeping) return;
   const cards = availableCards(rotation$[0]?.payload);
   if (cards.length <= 1) return;
   const index = cards.findIndex((card) => card.id === rotation$[0]?.currentCardId);
@@ -266,7 +271,7 @@ async function setDisplayItemCategory(id: string, categoryId: string): Promise<v
 async function runDisplayAction(path: string, body?: unknown): Promise<void> {
   updateHardware({ busy: true });
   try {
-    updateHardware({ status: await postJson<DisplayStatus>(path, body) });
+    applyDisplayStatus(await postJson<DisplayStatus>(path, body));
   } catch (error) {
     updateHardware({ status: hardwareErrorStatus(error) });
   } finally {
@@ -277,9 +282,49 @@ async function runDisplayAction(path: string, body?: unknown): Promise<void> {
 async function refreshDisplayStatus(): Promise<void> {
   try {
     const status = await getJson<DisplayStatus>("/api/display/status");
-    updateHardware({ status, intensity: status.intensity ?? 1 });
+    applyDisplayStatus(status, true);
   } catch (error) {
     updateHardware({ status: hardwareErrorStatus(error) });
+  }
+}
+
+function applyDisplayStatus(status: DisplayStatus, syncIntensity = false): void {
+  const changed = typeof status.sleeping === "boolean" && status.sleeping !== hardware$[0]?.sleeping;
+  updateHardware({
+    status, ...(typeof status.sleeping === "boolean" ? { sleeping: status.sleeping } : {}),
+    ...(syncIntensity ? { intensity: status.intensity ?? 1 } : {})
+  });
+  if (changed) restartRotation();
+}
+
+function applySleepSettings(settings: SleepScheduleStatus, message: string): void {
+  const { enabled, sleepTime, wakeTime, timeZone, sleeping } = settings;
+  updateSleepSetup({ enabled, sleepTime, wakeTime, timeZone, loaded: true, message });
+  if (hardware$[0]?.sleeping !== sleeping) {
+    updateHardware({ sleeping });
+    restartRotation();
+  }
+}
+
+async function loadSleepSchedule(): Promise<void> {
+  updateSleepSetup({ busy: true });
+  try {
+    applySleepSettings(await getJson<SleepScheduleStatus>("/api/sleep-schedule"), "");
+  } catch (error) {
+    updateSleepSetup({ message: `Couldn't load the sleep schedule: ${errorMessage(error)}` });
+  } finally {
+    updateSleepSetup({ busy: false });
+  }
+}
+
+async function saveSleepSchedule(schedule: DailySleepSchedule): Promise<void> {
+  updateSleepSetup({ busy: true, message: "Saving…" });
+  try {
+    applySleepSettings(await postJson<SleepScheduleStatus>("/api/sleep-schedule", schedule), "Schedule saved.");
+  } catch (error) {
+    updateSleepSetup({ message: `Couldn't save: ${errorMessage(error)}` });
+  } finally {
+    updateSleepSetup({ busy: false });
   }
 }
 

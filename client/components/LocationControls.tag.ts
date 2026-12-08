@@ -20,7 +20,7 @@ export const LocationPanel = tag((state: LocationState) => {
         div.class`location-actions`(
           input
             .id("zipCodeInput")
-            .name("zip")
+            .attr("name", "zip")
             .type("text")
             .value((_: unknown) => state?.location.zip ?? "")
             .attr("inputmode", "numeric")

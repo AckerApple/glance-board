@@ -47,6 +47,12 @@ Supported display item types:
 
 The active configuration is local and ignored by Git. Commit changes to `config/display-items.example.json` when defaults should change.
 
+## Daily Sleep Schedule
+
+Open **⏰ Sleep Setup** (`/#/sleep`) to enable one daily sleep/wake window. Times are in the computer running Glanceboard’s local time zone. For example, 10:00 p.m. to 7:00 a.m. runs overnight; equal times are rejected. The schedule defaults to off and is saved locally in `config/sleep-schedule.json`.
+
+In the last five minutes before sleep, a **SLEEP IN** countdown joins the rotation. It shows the time remaining each time it appears. During sleep the board sends a blank frame and holds rotation, including after reconnects or restarts. It does not cut power or require a browser tab to stay open. At wake the regular rotation resumes only if Auto-send is on and rotation wasn't manually paused. Leave the Glanceboard server running for the schedule to work.
+
 ## Google Calendar
 
 The normal Calendars flow is **Connect Google Calendar → approve read-only access on Google → choose a calendar → Show on Glance Board**. Calendar selection saves and previews automatically. **Hide from Glance Board** disables Google display items while keeping the account connected; it leaves iCloud and other displays alone. Application credentials belong to the board owner and are kept under the collapsed **Board owner settings** section, never a regular-user setup wizard. If the owner has not configured them, users see a clear unavailable message instead of being sent to Google Cloud. Google sign-in generates the access and refresh tokens automatically; do not paste tokens into the app. Tokens remain on the server and refresh automatically while Google permits access.

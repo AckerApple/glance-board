@@ -733,3 +733,11 @@ summary {
   .panel-header { flex-wrap: wrap; gap: 8px; }
   .panel-header h2 { min-width: 0; overflow-wrap: anywhere; }
 }
+
+.sleep-card { max-width: 38rem; }
+.sleep-form { display: grid; gap: 14px; }
+.sleep-form p { margin: 0; }
+.sleep-times { display: flex; flex-wrap: wrap; gap: 12px; }
+.sleep-times label { display: grid; gap: 6px; }
+.sleep-times input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.sleep-board-status { font-weight: 700; }

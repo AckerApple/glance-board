@@ -2,7 +2,7 @@ import type { DisplayItem, SportsTeam } from "./types.js";
 
 // Web-only presentation. Never persist decorated labels or send them to a matrix.
 export const UI_EMOJIS = {
-  home: "🏠", calendars: "🗓️", sports: "🏈", "local-data": "📍",
+  home: "🏠", calendars: "🗓️", sports: "🏈", "local-data": "📍", sleep: "⏰",
   rotation: "🔄", preview: "💡", data: "🔎", hardware: "💡", items: "⚙️",
   teams: "🏅", add: "➕", search: "🔎", remove: "➖", show: "👀",
   save: "💾", refresh: "🔄", connect: "🔗", location: "📍", upcoming: "📅",
@@ -11,7 +11,7 @@ export const UI_EMOJIS = {
 export const PROVIDER_EMOJIS = {
   "sports-live-score": "🏟️", "sports-next-game": "🏟️", "weather-current": "☁️",
   "fuel-average": "⛽", "internet-status": "🌐", "moon-phase": "🌕", "date-time": "🕒",
-  "google-calendar-next-event": "📅", "icloud-calendar-next-event": "🍎 🗓️"
+  "google-calendar-next-event": "📅", "icloud-calendar-next-event": "🍎 🗓️", "sleep-countdown": "⏰"
 } as const;
 export const LEAGUE_EMOJIS = { nfl: "🏈", nba: "🏀", nhl: "🏒", mlb: "⚾" } as const;
 const TEAM_EMOJIS: Partial<Record<`${SportsTeam["league"]}:${string}`, string>> = {

@@ -1,6 +1,7 @@
 import { uiLabel } from "../presentation.js";
 import { button, div, h1, hr, main, nav, p, subscribe, tag } from "taggedjs";
 import { destinations, navigation$, type PageId } from "../navigation.js";
+import { SleepSetup } from "./SleepSetup.tag.js";
 import { SportsControls } from "./SportsControls.tag.js";
 import { ActiveDisplay } from "./ActiveDisplay.tag.js";
 import { CalendarControls } from "./CalendarControls.tag.js";
@@ -57,6 +58,11 @@ export const NavigationLayout = tag((page: PageId) => {
       p.class`muted`("Manage weather, gas prices, internet status, moon phase, and date/time. Enabled slides stay in your normal rotation."),
       div.class`calendar-provider-card`(LocationControls()),
       div.class`calendar-provider-card`(ConfiguredItems("local-data"))
+    ),
+    div.id("sleepPage").attr("hidden", () => page !== "sleep")(
+      h1(uiLabel("sleep", "Sleep Setup")),
+      p.class`muted`("Set a daily quiet window for your dot matrix display."),
+      SleepSetup()
     )
   );
 });

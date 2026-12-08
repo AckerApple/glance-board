@@ -1,6 +1,7 @@
 import { array } from "taggedjs";
 import type {
   SportsState,
+  DailySleepSchedule,
   CalendarEvent,
   CalendarOption,
   CalendarStatus,
@@ -23,7 +24,15 @@ export interface HardwareState {
   status?: DisplayStatus;
   autoSend: boolean;
   intensity: number;
+  sleeping: boolean;
   busy: boolean;
+}
+
+export interface SleepSetupState extends DailySleepSchedule {
+  timeZone: string;
+  loaded: boolean;
+  busy: boolean;
+  message: string;
 }
 
 export interface LocationState {
@@ -56,8 +65,17 @@ export const rotation$ = array<RotationState>([{}]);
 export const hardware$ = array<HardwareState>([{
   autoSend: false,
   intensity: 1,
+  sleeping: false,
   busy: false
 }]);
+export const sleepSetup$ = array<SleepSetupState>([{
+  enabled: false, sleepTime: "", wakeTime: "", timeZone: "", loaded: false, busy: false,
+  message: "Loading sleep schedule…"
+}]);
+export function updateSleepSetup(patch: Partial<SleepSetupState>): void {
+  sleepSetup$[0] = { ...sleepSetup$[0], ...patch };
+}
+
 export const location$ = array<LocationState>([{
   location: {},
   message: "Location: loading...",
