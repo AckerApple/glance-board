@@ -1,5 +1,5 @@
 import http from "node:http";
-import { SportsSettingsService, FAVORITE_TEAMS, isSportsItem, isSportsLeague } from "../providers/sports-settings-service.js";
+import { SportsSettingsService, SUGGESTED_TEAMS, isSportsItem, isSportsLeague } from "../providers/sports-settings-service.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { DotMatrixController } from "./display.js";
@@ -12,7 +12,11 @@ import { ICloudCalendarService } from "../providers/icloud-calendar-service.js";
 import { BrowserSettingsService } from "../providers/browser-settings-service.js";
 import { renderDisplayCardPreviewMatrix, renderNbaDisplayModeToMatrix, renderNbaGameToMatrix, renderNbaNextGameToMatrix } from "../matrix/matrix.js";
 import { RotationEngine } from "../rotation/rotation-engine.js";
+import { DisplayItemResolver } from "../rotation/display-item-resolver.js";
+import { SportsProvider } from "../providers/sports-provider.js";
 import { sleepCountdownCard } from "../rotation/sleep-countdown-card.js";
+import { championshipItemIds } from "../rotation/championships.js";
+import type { DisplayItemConfig } from "../rotation/types.js";
 import { NbaDisplayMode, NbaDisplayState, NbaScoreResponse, NormalizedDisplayCard, NormalizedGameScore, RotationDisplayState } from "../rotation/types.js";
 import { cleanupOrphanedCalendarItems, setDisplayItemCategory, setDisplayItemEnabled } from "../rotation/display-config.js";
 import { logWithClock } from "../hardware/logging.js";
@@ -56,7 +60,7 @@ export async function startRotatingDisplayServer(
   let reconnectInFlight = false;
   let autoReconnectEnabled = true;
   const rotationEventClients = new Set<http.ServerResponse>();
-  const rotationEngine = new RotationEngine();
+  const rotationEngine = new RotationEngine(new DisplayItemResolver(new SportsProvider(fetch, options.now)));
   const googleCalendar = new GoogleCalendarService(port);
   const icloudCalendar = new ICloudCalendarService();
   const locationService = new LocationService();
@@ -289,6 +293,27 @@ export async function startRotatingDisplayServer(
     scheduleBackendRotation();
   };
 
+  const refreshSportsRotation = async (affected: (item: DisplayItemConfig) => boolean) => {
+    const previousCardId = activeCardId;
+    const previousSendingId = sendingCard?.id;
+    calendarRevision += 1;
+    rotationEngine.invalidate(affected);
+    latestRotation = { ...await rotationEngine.refresh(), paused: rotationPaused };
+    latestRotation.activeCard = latestRotation.cards.find(card => card.id === activeCardId) ?? latestRotation.activeCard;
+    latestRotation.rotationSeconds = displaySeconds(latestRotation.rotationSeconds);
+    activeCardId = latestRotation.activeCard?.id;
+    broadcastRotation();
+    const removedActive = [previousCardId, previousSendingId].some(id => id && !latestRotation?.cards.some(card => card.id === id));
+    if (removedActive && display.isConnectedOrSending()) {
+      await display.sendCard(latestRotation.activeCard ?? {
+        id: "empty-rotation", type: "date-time", enabled: true, title: "No displays",
+        status: "no_game", readableLines: ["NO DISPLAYS"], matrixLines: ["NO DISPLAYS"]
+      });
+    }
+    scheduleBackendRotation();
+    return latestRotation;
+  };
+
   const applySleepSchedule = () => {
     const sleeping = sleepSchedule.isSleeping();
     if (sleeping === display.isSleeping()) return;
@@ -333,37 +358,35 @@ export async function startRotatingDisplayServer(
       const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
 
       if (url.pathname === "/api/sports" && request.method === "GET") {
-        sendJson(response, { selected: await sportsSettings.selected(), favorites: FAVORITE_TEAMS });
+        sendJson(response, { selected: await sportsSettings.selected(), favorites: SUGGESTED_TEAMS });
+        return;
+      }
+      if (url.pathname === "/api/sports/championships/enabled" && request.method === "POST") {
+        const body = await readJsonBody(request);
+        const ids = typeof body.id === "string" ? championshipItemIds(body.id) : [];
+        if (!ids.length || typeof body.enabled !== "boolean") {
+          sendJson(response, { error: "Choose a championship option and whether to enable it." }, 400);
+          return;
+        }
+        await sportsSettings.setChampionshipEnabled(ids, body.enabled);
+        const rotation = await refreshSportsRotation(item => ids.includes(item.id));
+        const state = latestState ?? offlineNbaDisplayState("NBA score is not loaded");
+        sendJson(response, buildScoreResponse(state, state.currentGame ?? state.nextGame ?? noGameState(), rotation));
         return;
       }
       if (url.pathname === "/api/sports/teams" && request.method === "GET") {
         const league = url.searchParams.get("league");
-        if (!isSportsLeague(league)) { sendJson(response, { error: "Choose NFL, NBA, NHL or MLB." }, 400); return; }
+        if (!isSportsLeague(league)) { sendJson(response, { error: "Choose NFL, NBA, NHL, MLB or Banana Ball." }, 400); return; }
         sendJson(response, { teams: await sportsSettings.teams(league) });
         return;
       }
       if (["/api/sports/teams/add", "/api/sports/teams/remove"].includes(url.pathname) && request.method === "POST") {
         const body = await readJsonBody(request);
-        if (!isSportsLeague(body.league) || typeof body.id !== "string" || !/^\d+$/.test(body.id)) { sendJson(response, { error: "A valid league and team ID are required." }, 400); return; }
+        if (!isSportsLeague(body.league) || typeof body.id !== "string" || !(body.league === "banana-ball" ? /^[a-z0-9-]{1,40}$/.test(body.id) : /^\d+$/.test(body.id))) { sendJson(response, { error: "A valid league and team ID are required." }, 400); return; }
         if (url.pathname.endsWith("/add")) await sportsSettings.add(body.league, body.id);
         else await sportsSettings.remove(body.league, body.id);
-        const previousCardId = activeCardId;
-        const previousSendingId = sendingCard?.id;
-        calendarRevision += 1;
-        rotationEngine.invalidate(isSportsItem);
-        latestRotation = { ...await rotationEngine.refresh(), paused: rotationPaused };
-        latestRotation.activeCard = latestRotation.cards.find(card => card.id === activeCardId) ?? latestRotation.activeCard;
-        activeCardId = latestRotation.activeCard?.id;
-        broadcastRotation();
-        const removedActive = [previousCardId, previousSendingId].some(id => id && !latestRotation?.cards.some(card => card.id === id));
-        if (removedActive && display.isConnectedOrSending()) {
-          await display.sendCard(latestRotation.activeCard ?? {
-            id: "empty-rotation", type: "date-time", enabled: true, title: "No displays",
-            status: "no_game", readableLines: ["NO DISPLAYS"], matrixLines: ["NO DISPLAYS"]
-          });
-        }
-        scheduleBackendRotation();
-        sendJson(response, { selected: await sportsSettings.selected(), favorites: FAVORITE_TEAMS });
+        await refreshSportsRotation(isSportsItem);
+        sendJson(response, { selected: await sportsSettings.selected(), favorites: SUGGESTED_TEAMS });
         return;
       }
 

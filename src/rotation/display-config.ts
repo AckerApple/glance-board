@@ -1,6 +1,7 @@
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { configDir } from "../server/local-config.js";
+import { CHAMPIONSHIP_ITEMS } from "./championships.js";
 import { DisplayCategoryConfig, DisplayItemConfig, DisplayItemsConfig } from "./types.js";
 
 const defaultConfigPath = path.resolve(process.cwd(), "config/display-items.json");
@@ -13,9 +14,7 @@ const DEFAULT_CATEGORIES: DisplayCategoryConfig[] = [
 ];
 
 const BUILT_IN_DISPLAY_ITEMS: DisplayItemConfig[] = [
-  { id: "nba-finals-live", enabled: false, categoryId: "sports", type: "sports-live-score", league: "nba", mode: "finals" },
-  { id: "nba-finals-next", enabled: false, categoryId: "sports", type: "sports-next-game", league: "nba", mode: "finals" },
-  { id: "nhl-stanley-cup-next", enabled: false, categoryId: "sports", type: "sports-next-game", league: "nhl", mode: "finals" },
+  ...CHAMPIONSHIP_ITEMS,
   { id: "miami-dolphins-next", enabled: false, categoryId: "sports", type: "sports-next-game", league: "nfl", team: "MIA" },
   { id: "miami-marlins-next", enabled: false, categoryId: "sports", type: "sports-next-game", league: "mlb", team: "MIA" },
   { id: "local-weather", enabled: false, categoryId: "local-info", type: "weather-current", zip: "33066" },

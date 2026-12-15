@@ -741,3 +741,9 @@ summary {
 .sleep-times label { display: grid; gap: 6px; }
 .sleep-times input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .sleep-board-status { font-weight: 700; }
+
+.championship-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px 20px;
+}

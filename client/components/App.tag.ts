@@ -3,6 +3,7 @@ import { button, div, h1, hr, main, nav, p, subscribe, tag } from "taggedjs";
 import { destinations, navigation$, type PageId } from "../navigation.js";
 import { SleepSetup } from "./SleepSetup.tag.js";
 import { SportsControls } from "./SportsControls.tag.js";
+import { ChampionshipControls } from "./ChampionshipControls.tag.js";
 import { ActiveDisplay } from "./ActiveDisplay.tag.js";
 import { CalendarControls } from "./CalendarControls.tag.js";
 import { ConfiguredItems } from "./ConfiguredItems.tag.js";
@@ -25,7 +26,8 @@ export const NavigationLayout = tag((page: PageId) => {
       destinations.map(destination => button
         .type("button")
         .onClick(() => { window.location.hash = destination.href; })
-        .attr("aria-current", () => page === destination.id ? "page" : undefined)
+        // An undefined callback result can leave the old DOM attribute behind.
+        .attr("aria-current", () => page === destination.id ? "page" : "false")
         (destination.label).key(destination.id))
     ),
     // Keep page contents mounted so navigation preserves forms and subscriptions.
@@ -50,6 +52,7 @@ export const NavigationLayout = tag((page: PageId) => {
     div.id("sportsPage").attr("hidden", () => page !== "sports")(
       h1(uiLabel("sports", "Sports")),
       p.class`muted`("Choose your teams and control their matrix rotation."),
+      ChampionshipControls(),
       SportsControls(),
       ConfiguredItems("sports")
     ),

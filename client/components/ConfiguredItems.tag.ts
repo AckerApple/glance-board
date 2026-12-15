@@ -1,6 +1,7 @@
 import { uiLabel, displayItemLabel } from "../presentation.js";
 import { button, div, h2, input, label, option, section, select, span, strong, subscribe, tag } from "taggedjs";
 import { displayItemScope, type DisplayItemScope } from "../display-item-scope.js";
+import { isChampionshipItemId } from "../../src/rotation/championships.js";
 import type { DisplayItem, DisplayCategory } from "../types.js";
 import { actions } from "../controller.js";
 import { rotation$, type RotationState } from "../state.js";
@@ -12,7 +13,7 @@ export const ConfiguredItems = tag((scope: DisplayItemScope = "other") =>
 export const ConfiguredItemsPanel = tag((state: RotationState, scope: DisplayItemScope) => {
     ConfiguredItemsPanel.inputs(([next, nextScope]) => { state = next; scope = nextScope; });
     const items = () => (state?.payload?.rotation?.items ?? []).filter(item =>
-      displayItemScope(item) === scope);
+      displayItemScope(item) === scope && !isChampionshipItemId(item.id));
     const categories = () => state?.payload?.rotation?.categories ?? [];
     return section.attr("aria-label", "Configured display items")(
       h2(uiLabel("items", "Display Items")),

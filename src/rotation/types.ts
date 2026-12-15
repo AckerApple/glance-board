@@ -1,7 +1,8 @@
 export type GameStatus = "loading" | "scheduled" | "live" | "final" | "postponed" | "no_game" | "error" | "not_configured";
 export type NbaDisplayMode = "live_score" | "next_game";
-export type SportsLeague = "nba" | "nhl" | "nfl" | "mlb";
-export type LeagueLabel = "NBA" | "NHL" | "NFL" | "MLB";
+export type EspnLeague = "nba" | "nhl" | "nfl" | "mlb";
+export type SportsLeague = EspnLeague | "banana-ball";
+export type LeagueLabel = "NBA" | "NHL" | "NFL" | "MLB" | "BANANA BALL";
 export type DisplayItemType =
   | "sports-live-score"
   | "sports-next-game"
@@ -169,6 +170,7 @@ export interface NormalizedGameScore {
   shortName?: string;
   seriesSummary?: string;
   isNbaFinals?: boolean;
+  isChampionship?: boolean;
   awayTeam?: NormalizedTeamScore;
   homeTeam?: NormalizedTeamScore;
   period?: number;

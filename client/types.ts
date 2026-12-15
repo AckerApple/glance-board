@@ -170,5 +170,5 @@ export interface BrowserFormSettings {
   displayIntensity: number;
 }
 
-export interface SportsTeam { league: "nfl" | "nba" | "nhl" | "mlb"; id: string; name: string; abbreviation: string }
-export interface SportsState { selected: SportsTeam[]; favorites: SportsTeam[]; teams: SportsTeam[]; league: SportsTeam["league"]; query: string; busy: boolean; loading: boolean; message: string }
+export interface SportsTeam { league: import("../src/rotation/types.js").SportsLeague; id: string; name: string; abbreviation: string }
+export interface SportsState { selected: SportsTeam[]; favorites: SportsTeam[]; teams: SportsTeam[]; league: SportsTeam["league"]; query: string; busy: boolean; loading: boolean; message: string; championshipMessage?: string }

@@ -1,5 +1,6 @@
 import {
   fetchScoreboard,
+  fetchScoreboardForDate,
   fetchEspnTeamSchedule,
   fetchScoreboardForDateRange,
   fetchScoreboardWindow,
@@ -10,19 +11,55 @@ import {
   selectCurrentFinalsGame,
   selectNextFinalsGame
 } from "./espn.js";
-import { DisplayItemConfig, NormalizedGameScore, NormalizedTeamScore, SportsLeague } from "../rotation/types.js";
+import { DisplayItemConfig, NormalizedGameScore, NormalizedTeamScore, EspnLeague } from "../rotation/types.js";
+import { BananaBallProvider } from "./banana-ball.js";
+import { CHAMPIONSHIP_NAMES } from "../rotation/championships.js";
 import { fitDisplayLine, sanitizeDisplayLines, sanitizeDisplayText } from "../matrix/text-sanitizer.js";
 
 export class SportsProvider {
-  constructor(private readonly fetchImpl: typeof fetch = fetch) {}
+  private readonly bananaBall: BananaBallProvider;
+  constructor(private readonly fetchImpl: typeof fetch = fetch, private readonly now = () => new Date()) {
+    this.bananaBall = new BananaBallProvider(fetchImpl, now);
+  }
 
   async resolve(config: DisplayItemConfig): Promise<{ game?: NormalizedGameScore; readableLines: string[]; matrixLines: string[]; debug: Record<string, unknown>; raw?: unknown }> {
+    if (config.league === "banana-ball") return this.bananaBall.resolve(config);
+    if (config.mode === "finals") return this.resolveChampionship(config);
     if (isTeamScoped(config)) return this.resolveTeam(config);
     if (config.type === "sports-live-score") {
       return this.resolveLiveScore(config);
     }
 
     return this.resolveNextGame(config);
+  }
+
+  private async resolveChampionship(config: DisplayItemConfig) {
+    const league = requireSportsLeague(config);
+    const now = this.now();
+    const live = config.type === "sports-live-score";
+    const dates = Array.from({ length: live ? 2 : 31 }, (_, index) => {
+      const date = new Date(now);
+      date.setDate(date.getDate() + (live ? -index : index));
+      return date;
+    }).filter(date => isChampionshipSeason(league, date));
+    // ESPN single-day queries have proved reliable for these rounds. Use
+    // small batches and stop at the first matching future game.
+    for (let offset = 0; offset < dates.length; offset += 4) {
+      const results = await Promise.allSettled(dates.slice(offset, offset + 4)
+        .map(date => fetchScoreboardForDate(league, date, this.fetchImpl)));
+      const games = dedupeGames(results.flatMap(result => result.status === "fulfilled" ? normalizeEspnEvents(league, result.value) : []));
+      const scoped = filterByConfig(config, games);
+      const game = live ? scoped.find(candidate => candidate.status === "live") : selectNextFinalsGame(scoped, now);
+      if (game) return {
+        game,
+        readableLines: live ? sanitizeDisplayLines(game.displayLines) : formatNextGameReadable(config, game),
+        matrixLines: live ? formatLiveGameMatrix(game) : formatNextGameMatrix(config, game),
+        debug: { selected: game.shortName ?? game.eventName, scopedEvents: scoped.length }
+      };
+      const failure = results.find(result => result.status === "rejected");
+      if (results.every(result => result.status === "rejected") && failure?.status === "rejected") throw failure.reason;
+    }
+    return noGameResult(config, { scopedEvents: 0 });
   }
 
   private async resolveTeam(config: DisplayItemConfig) {
@@ -122,7 +159,7 @@ export class SportsProvider {
     };
   }
 
-  private async fetchScheduleRaw(league: SportsLeague, team: string | undefined): Promise<unknown> {
+  private async fetchScheduleRaw(league: EspnLeague, team: string | undefined): Promise<unknown> {
     if (team) {
       const start = new Date();
       const end = new Date();
@@ -134,11 +171,19 @@ export class SportsProvider {
   }
 }
 
+function isChampionshipSeason(league: EspnLeague, date: Date): boolean {
+  const month = date.getMonth() + 1;
+  if (league === "nfl") return month <= 3;
+  if (league === "mlb") return month >= 9 && month <= 11;
+  return month >= 5 && month <= 7;
+}
+
 function filterByConfig(config: DisplayItemConfig, games: NormalizedGameScore[]): NormalizedGameScore[] {
   let filtered = games;
 
   if (config.mode === "finals") {
-    filtered = filtered.filter((game) => config.league && isFinalsGame(config.league, game));
+    const league = requireSportsLeague(config);
+    filtered = filtered.filter(game => isFinalsGame(league, game));
   }
 
   if (isTeamScoped(config)) filtered = filtered.filter(game => matchesTeam(config, game.awayTeam) || matchesTeam(config, game.homeTeam));
@@ -150,14 +195,18 @@ function formatNextGameReadable(config: DisplayItemConfig, game: NormalizedGameS
   const month = formatCompactMonth(game.scheduledDate);
   const time = formatCompactTime(game.scheduledDate);
   const matchup = matchupForGame(game);
-  return sanitizeDisplayLines([`${requireSportsLeague(config).toUpperCase()} ${month} ${time}`, matchup]);
+  const league = requireSportsLeague(config);
+  const name = config.mode === "finals" ? CHAMPIONSHIP_NAMES[league] : league.toUpperCase();
+  return sanitizeDisplayLines([`${name} ${month} ${time}`, matchup]);
 }
 
 function formatNextGameMatrix(config: DisplayItemConfig, game: NormalizedGameScore): string[] {
   const month = formatCompactMonth(game.scheduledDate);
   const time = formatMatrixTime(game.scheduledDate);
   const matchup = matchupForGame(game);
-  return [fitDisplayLine(`${requireSportsLeague(config).toUpperCase()} ${month} ${time}`, 13), fitDisplayLine(matchup, 13)];
+  const league = requireSportsLeague(config);
+  const name = config.mode === "finals" ? ({ nba: "NBA FIN", nhl: "CUP", nfl: "SB", mlb: "WS" } as const)[league] : `${league.toUpperCase()} ${month}`;
+  return [fitDisplayLine(`${name} ${time}`, 13), fitDisplayLine(matchup, 13)];
 }
 
 function formatLiveGameMatrix(game: NormalizedGameScore): string[] {
@@ -213,8 +262,8 @@ function matchesTeam(config: DisplayItemConfig, team: NormalizedTeamScore | unde
   return Boolean(config.team && config.team.toUpperCase() === team.abbreviation);
 }
 
-function requireSportsLeague(config: DisplayItemConfig): SportsLeague {
-  if (!config.league) throw new Error(`Display item ${config.id} requires a sports league`);
+function requireSportsLeague(config: DisplayItemConfig): EspnLeague {
+  if (!config.league || config.league === "banana-ball") throw new Error(`Display item ${config.id} requires an ESPN league`);
   return config.league;
 }
 

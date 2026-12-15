@@ -105,8 +105,10 @@ export class RotationEngine {
     const configSignature = JSON.stringify(item);
     const refreshMs = refreshIntervalSecondsForItem(item) * 1000;
     if (cached && cached.configSignature === configSignature) {
-      if (nowMs - cached.updatedAtMs >= refreshMs) this.queueBackgroundRefresh(item, configSignature);
-      return hiddenCalendarCard(cached.card) ? undefined : cached.card;
+      const elapsedStart = item.mode === "finals" && item.type === "sports-next-game" &&
+        Date.parse(cached.card.game?.scheduledDate ?? "") <= nowMs;
+      if (elapsedStart || nowMs - cached.updatedAtMs >= refreshMs) this.queueBackgroundRefresh(item, configSignature);
+      return elapsedStart || hiddenOptionalCard(item, cached.card) ? undefined : cached.card;
     }
 
     return this.resolveAndCache(item, nowMs, configSignature, cached);
@@ -125,6 +127,10 @@ export class RotationEngine {
         }
         this.cache.set(item.id, { card, item, configSignature, updatedAtMs: nowMs });
         return hiddenCalendarCard(card) ? undefined : card;
+      }
+      if (item.mode === "finals" || item.league === "banana-ball") {
+        this.cache.set(item.id, { card, item, configSignature, updatedAtMs: nowMs });
+        return hiddenOptionalCard(item, card) ? undefined : card;
       }
       if (isTransientFetchCard(card)) {
         return this.fallbackCardForFetchFailure(item, cached, card.error);
@@ -219,6 +225,13 @@ function errorDetail(error: unknown): string {
 
 function isCalendar(item: Pick<NormalizedDisplayCard, "type">): boolean {
   return item.type === "google-calendar-next-event" || item.type === "icloud-calendar-next-event";
+}
+
+function hiddenOptionalCard(item: DisplayItemConfig, card: NormalizedDisplayCard): boolean {
+  if (item.mode === "finals" || item.league === "banana-ball") {
+    return !card.game || card.status !== (item.type === "sports-live-score" ? "live" : "scheduled");
+  }
+  return hiddenCalendarCard(card);
 }
 
 function hiddenCalendarCard(card: NormalizedDisplayCard): boolean {

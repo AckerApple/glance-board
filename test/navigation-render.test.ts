@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { NavigationLayout } from "../client/components/App.tag.js";
-import type { PageId } from "../client/navigation.js";
+import { destinations, type PageId } from "../client/navigation.js";
 
 // Exercise the real TaggedJS element definitions and their retained callbacks,
 // including the input-update path, without pretending this is browser QA.
@@ -38,6 +38,7 @@ test("retained navigation callbacks keep exactly one page visible and one menu i
       assert.equal(sleepHidden(), page !== "sleep");
       const markup = menu.render();
       assert.equal((markup.match(/aria-current="page"/g) ?? []).length, 1);
+      assert.equal((markup.match(/aria-current="false"/g) ?? []).length, destinations.length - 1);
       assert.match(markup, page === "home" ? /aria-current="page">🏠 Home/ : page === "sports" ? /aria-current="page">🏈 Sports/ : page === "local-data" ? /aria-current="page">📍 Local Data/ : page === "sleep" ? /aria-current="page">⏰ Sleep Setup/ : /aria-current="page">🗓️ Calendars/);
       assert.doesNotMatch(markup, /target=/);
     }

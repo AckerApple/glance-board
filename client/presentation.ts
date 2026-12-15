@@ -13,9 +13,9 @@ export const PROVIDER_EMOJIS = {
   "fuel-average": "⛽", "internet-status": "🌐", "moon-phase": "🌕", "date-time": "🕒",
   "google-calendar-next-event": "📅", "icloud-calendar-next-event": "🍎 🗓️", "sleep-countdown": "⏰"
 } as const;
-export const LEAGUE_EMOJIS = { nfl: "🏈", nba: "🏀", nhl: "🏒", mlb: "⚾" } as const;
+export const LEAGUE_EMOJIS = { nfl: "🏈", nba: "🏀", nhl: "🏒", mlb: "⚾", "banana-ball": "🍌" } as const;
 const TEAM_EMOJIS: Partial<Record<`${SportsTeam["league"]}:${string}`, string>> = {
-  "nfl:15": "🐬", "nba:14": "🔥"
+  "nfl:15": "🐬", "nba:14": "🔥", "banana-ball:loco-beach-coconuts": "🥥"
 };
 export type UiIdentity = keyof typeof UI_EMOJIS;
 export type ProviderIdentity = keyof typeof PROVIDER_EMOJIS;

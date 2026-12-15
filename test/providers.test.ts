@@ -149,7 +149,7 @@ test("internet status provider returns an offline slide when latency check fails
   assert.deepEqual(result.matrixLines, ["OFFLINE", "↓--MB ↑--MB"]);
 });
 
-test("NBA live score falls back to the upcoming game when no game is live", async () => {
+test("NBA Finals live does not fall back to an upcoming game", async () => {
   const provider = new SportsProvider(async () => new Response(JSON.stringify({
     events: [{
       id: "nba-finals-next",
@@ -187,10 +187,9 @@ test("NBA live score falls back to the upcoming game when no game is live", asyn
     mode: "finals"
   });
 
-  assert.equal(result.game?.status, "scheduled");
-  assert.equal(result.debug.fallback, "nba-live-score-to-next-game");
-  assert.equal(result.readableLines.includes("NO NBA"), false);
-  assert.equal(result.readableLines[1], "BOS AT MIA");
+  assert.equal(result.game, undefined);
+  assert.equal(result.debug.fallback, undefined);
+  assert.deepEqual(result.matrixLines, ["NO NBA", "GAME"]);
 });
 
 test("MLB next game can be scoped to the Miami Marlins", async () => {

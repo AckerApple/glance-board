@@ -1,14 +1,14 @@
-import { LeagueLabel, NbaDisplayState, NormalizedGameScore, SportsLeague } from "../rotation/types.js";
+import { LeagueLabel, NbaDisplayState, NormalizedGameScore, EspnLeague } from "../rotation/types.js";
 import { fitDisplayLine, sanitizeDisplayText } from "../matrix/text-sanitizer.js";
 
-const ESPN_SCOREBOARD_URLS: Record<SportsLeague, string> = {
+const ESPN_SCOREBOARD_URLS: Record<EspnLeague, string> = {
   nba: "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
   nhl: "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard",
   nfl: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
   mlb: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard"
 };
 
-const LEAGUE_LABELS: Record<SportsLeague, LeagueLabel> = {
+const LEAGUE_LABELS: Record<EspnLeague, LeagueLabel> = {
   nba: "NBA",
   nhl: "NHL",
   nfl: "NFL",
@@ -29,30 +29,30 @@ export async function fetchNbaScoreboardWindow(daysAhead = 14, fetchImpl: typeof
   return fetchScoreboardWindow("nba", daysAhead, fetchImpl);
 }
 
-export async function fetchScoreboard(league: SportsLeague, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+export async function fetchScoreboard(league: EspnLeague, fetchImpl: typeof fetch = fetch): Promise<unknown> {
   return fetchScoreboardUrl(ESPN_SCOREBOARD_URLS[league], fetchImpl);
 }
 
-export async function fetchEspnTeamSchedule(league: SportsLeague, teamId: string, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+export async function fetchEspnTeamSchedule(league: EspnLeague, teamId: string, fetchImpl: typeof fetch = fetch): Promise<unknown> {
   const url = ESPN_SCOREBOARD_URLS[league].replace(/scoreboard$/, `teams/${encodeURIComponent(teamId)}/schedule`);
   return fetchScoreboardUrl(url, fetchImpl);
 }
 
-export async function fetchScoreboardForDate(league: SportsLeague, date: Date, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+export async function fetchScoreboardForDate(league: EspnLeague, date: Date, fetchImpl: typeof fetch = fetch): Promise<unknown> {
   const url = new URL(ESPN_SCOREBOARD_URLS[league]);
   url.searchParams.set("dates", formatEspnDate(date));
   url.searchParams.set("limit", "100");
   return fetchScoreboardUrl(url.toString(), fetchImpl);
 }
 
-export async function fetchScoreboardForDateRange(league: SportsLeague, start: Date, end: Date, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+export async function fetchScoreboardForDateRange(league: EspnLeague, start: Date, end: Date, fetchImpl: typeof fetch = fetch): Promise<unknown> {
   const url = new URL(ESPN_SCOREBOARD_URLS[league]);
   url.searchParams.set("dates", `${formatEspnDate(start)}-${formatEspnDate(end)}`);
   url.searchParams.set("limit", "1000");
   return fetchScoreboardUrl(url.toString(), fetchImpl);
 }
 
-export async function fetchScoreboardWindow(league: SportsLeague, daysAhead = 14, fetchImpl: typeof fetch = fetch): Promise<Array<{ date: string; data: unknown }>> {
+export async function fetchScoreboardWindow(league: EspnLeague, daysAhead = 14, fetchImpl: typeof fetch = fetch): Promise<Array<{ date: string; data: unknown }>> {
   const dates = Array.from({ length: daysAhead + 1 }, (_, dayOffset) => {
     const date = new Date();
     date.setDate(date.getDate() + dayOffset);
@@ -153,7 +153,7 @@ export function normalizeEspnNbaEvents(data: unknown): NormalizedGameScore[] {
   return normalizeEspnEvents("nba", data);
 }
 
-export function normalizeEspnEvents(league: SportsLeague, data: unknown): NormalizedGameScore[] {
+export function normalizeEspnEvents(league: EspnLeague, data: unknown): NormalizedGameScore[] {
   return getEvents(data).flatMap((event) => {
     try {
       return [normalizeEvent(league, event)];
@@ -177,12 +177,23 @@ export function isNbaFinalsGame(game: NormalizedGameScore): boolean {
   return isFinalsGame("nba", game);
 }
 
-export function isFinalsGame(league: SportsLeague, game: NormalizedGameScore): boolean {
-  if (league === "nba" && game.isNbaFinals) return true;
-  const haystack = [game.eventName, game.shortName, game.seriesSummary].filter(Boolean).join(" ").toLowerCase();
-  if (league === "nhl") return haystack.includes("stanley cup") || haystack.includes("final");
-  if (league === "nba") return haystack.includes("nba finals") || haystack.includes("finals");
-  return haystack.includes("super bowl") || haystack.includes("championship");
+export function isFinalsGame(league: EspnLeague, game: NormalizedGameScore): boolean {
+  return game.isChampionship ?? (
+    (league === "nba" && game.isNbaFinals === true) ||
+    championshipLabel(league, [game.eventName, game.shortName, game.seriesSummary])
+  );
+}
+
+function championshipLabel(league: EspnLeague, labels: Array<string | undefined>): boolean {
+  // ESPN's status, playoff round number, and "Conference Final" labels are
+  // not evidence that a game belongs to the league championship.
+  const patterns: Record<EspnLeague, RegExp> = {
+    nba: /\bNBA Finals\b/i,
+    nhl: /\bStanley Cup (?:Finals?|Championship)\b/i,
+    nfl: /^(?:NFL )?Super Bowl(?: [IVXLCDM]+| \d+)?(?:\s*[-–:·]|\s*$)/i,
+    mlb: /\bWorld Series\b/i
+  };
+  return labels.some(label => label && patterns[league].test(label.trim()));
 }
 
 export function selectCurrentFinalsGame(games: NormalizedGameScore[]): NormalizedGameScore | undefined {
@@ -248,7 +259,7 @@ function getEvents(data: unknown): unknown[] {
   return data.events;
 }
 
-function normalizeEvent(league: SportsLeague, event: unknown): NormalizedGameScore {
+function normalizeEvent(league: EspnLeague, event: unknown): NormalizedGameScore {
   if (!isRecord(event)) throw new Error("event is not an object");
 
   const competitions = Array.isArray(event.competitions) ? event.competitions : [];
@@ -258,6 +269,8 @@ function normalizeEvent(league: SportsLeague, event: unknown): NormalizedGameSco
   const home = competitors.find((competitor) => competitor.homeAway === "home");
   const status = normalizeStatus(competition.status ?? event.status);
   const scheduledDate = asString(event.date);
+  const notes = Array.isArray(competition.notes) ? competition.notes.filter(isRecord).map(note => asString(note.headline)) : [];
+  const isChampionship = championshipLabel(league, [asString(event.name), asString(event.shortName), ...notes]);
   const game: NormalizedGameScore = {
     id: asString(event.id),
     status,
@@ -265,7 +278,8 @@ function normalizeEvent(league: SportsLeague, event: unknown): NormalizedGameSco
     eventName: asString(event.name),
     shortName: asString(event.shortName),
     seriesSummary: getSeriesSummary(competition),
-    isNbaFinals: league === "nba" ? isFinalsEvent(event) : undefined,
+    isNbaFinals: league === "nba" ? isChampionship : undefined,
+    isChampionship,
     awayTeam: away ? normalizeTeam(away) : undefined,
     homeTeam: home ? normalizeTeam(home) : undefined,
     period: getPeriod(competition.status ?? event.status),
@@ -303,6 +317,7 @@ function normalizeStatus(statusLike: unknown): NormalizedGameScore["status"] {
 
   if (state === "in" || name.includes("in_progress")) return "live";
   if (description.includes("postponed") || name.includes("postponed")) return "postponed";
+  if (/cancell?ed/.test(description + " " + name)) return "no_game";
   if (state === "post" || name.includes("final")) return "final";
   if (state === "pre") return "scheduled";
   return "scheduled";
@@ -348,15 +363,10 @@ function compactTeamScoreLines(game: NormalizedGameScore): string[] {
 
 function rankEvent(event: NormalizedGameScore, index: number): number {
   const status = event.status;
-  const finalsBonus = isFinalsGame(event.league.toLowerCase() as SportsLeague, event) ? -100 : 0;
+  const finalsBonus = isFinalsGame(event.league.toLowerCase() as EspnLeague, event) ? -100 : 0;
   const statusRank = status === "live" ? 0 : status === "scheduled" ? 20 : status === "final" ? 40 : 60;
   const dateRank = getDateRank(event.scheduledDate);
   return finalsBonus + statusRank + dateRank + index / 1000;
-}
-
-function isFinalsEvent(event: unknown): boolean {
-  const haystack = JSON.stringify(event).toLowerCase();
-  return haystack.includes("nba finals") || haystack.includes("finals");
 }
 
 function getDateRank(value: string | undefined): number {

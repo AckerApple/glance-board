@@ -52,6 +52,7 @@ export const actions = {
   selectCard,
   setDisplaySeconds,
   setDisplayItemEnabled,
+  setChampionshipEnabled,
   setDisplayItemCategory,
   connectDisplay: () => runDisplayAction("/api/display/connect"),
   disconnectDisplay: () => runDisplayAction("/api/display/disconnect"),
@@ -255,6 +256,22 @@ async function setDisplayItemEnabled(id: string, enabled: boolean): Promise<void
     applyRotation(payload);
   } catch (error) {
     updateRotation({ error: `Item save failed: ${errorMessage(error)}` });
+  }
+}
+
+async function setChampionshipEnabled(id: string, enabled: boolean): Promise<boolean> {
+  if (sports$[0].busy) return false;
+  updateSports({ busy: true, championshipMessage: "Saving…" });
+  try {
+    const payload = await postJson<RotationPayload>("/api/sports/championships/enabled", { id, enabled });
+    applyRotation(payload);
+    updateSports({ championshipMessage: "Saved." });
+    return true;
+  } catch (error) {
+    updateSports({ championshipMessage: `Could not save: ${errorMessage(error)}` });
+    return false;
+  } finally {
+    updateSports({ busy: false });
   }
 }
 

@@ -8,7 +8,6 @@ import {
   canNotify,
   canRead,
   canWrite,
-  disconnectQuietly,
   discoverCharacteristics,
   discoverServices,
   normalizeUuid,
@@ -103,16 +102,23 @@ const MULTIFRAME_UPLOAD_OPTIONS: UploadTimingOptions = {
 
 const DISPLAY_VERBOSE = process.env.GLANCEBOARD_DISPLAY_VERBOSE === "true";
 const BLE_AUDIT = process.env.GLANCEBOARD_BLE_AUDIT === "true";
+const BLE_DISCOVERY_TIMEOUT_MS = 10_000;
+const BLE_DISCONNECT_TIMEOUT_MS = 3_000;
 
 export class CoolLedUxDisplay {
   private peripheral: Peripheral | undefined;
+  private onPeripheralDisconnect: (() => void) | undefined;
   private services: Service[] = [];
   private writable: WritableCharacteristic | undefined;
   private uploadQueue: Promise<void> = Promise.resolve();
   intensity = 1;
 
-  constructor(private readonly options: { deviceName: string; deviceId?: string; width: number; height: number; onDisconnect?: () => void }) {
-    noble.on("stateChange", (state) => {
+  constructor(
+    private readonly options: { deviceName: string; deviceId?: string; width: number; height: number; onDisconnect?: () => void },
+    private readonly locatePeripheral = findPeripheral,
+    adapter: { on(event: "stateChange", listener: (state: string) => void): unknown } = noble
+  ) {
+    adapter.on("stateChange", (state) => {
       if (state !== "poweredOn") this.handleTransportLost(`Bluetooth adapter state changed to "${state}"`);
     });
   }
@@ -144,36 +150,77 @@ export class CoolLedUxDisplay {
 
   async connect(): Promise<void> {
     if (this.peripheral?.state === "connected") return;
-    const peripheral = await findPeripheral(this.options);
-    console.log(`🔌 connect ${peripheral.advertisement.localName ?? peripheral.id} rssi=${peripheral.rssi}`);
-    await connectDiscoveredPeripheral(peripheral);
+    const peripheral = await this.locatePeripheral(this.options);
+    const name = peripheral.advertisement.localName ?? peripheral.id;
+    console.log(`🔌 connect ${name} rssi=${peripheral.rssi}`);
+    // After host sleep Noble can rediscover a peripheral it still considers
+    // connected, even though we discarded the old transport and GATT handles.
+    // Calling connect() on that object only produces "Peripheral already connected".
+    const reuseLink = peripheral.state === "connected";
+    if (!reuseLink) await connectDiscoveredPeripheral(peripheral);
+    this.clearTransport();
     this.peripheral = peripheral;
-    peripheral.once("disconnect", () => {
-      if (this.peripheral?.id !== peripheral.id) return;
-      this.handleTransportLost(`display disconnected ${peripheral.advertisement.localName ?? peripheral.id}`);
-    });
-    console.log(`✅ ⚡️ connected ${this.peripheral.advertisement.localName ?? this.peripheral.id}`);
+    this.onPeripheralDisconnect = () => {
+      if (this.peripheral !== peripheral) return;
+      this.handleTransportLost(`display disconnected ${name}`);
+    };
+    peripheral.once("disconnect", this.onPeripheralDisconnect);
+
+    if (reuseLink) {
+      console.log(`🔌 reusing Bluetooth link for ${name}; rediscovering display controls`);
+      try {
+        await withBleTimeout(this.getWritableCharacteristic(), BLE_DISCOVERY_TIMEOUT_MS, "rediscovering display controls");
+        if (!this.isConnected()) throw new Error("Display disconnected during Bluetooth recovery");
+      } catch (error) {
+        // An OS connection flag does not prove the link still works. Release it
+        // so the existing retry loop can establish a fresh connection.
+        await this.disconnect().catch(() => undefined);
+        throw error;
+      }
+    }
+    console.log(`✅ ⚡️ connected ${name}`);
   }
 
   async disconnect(): Promise<void> {
-    if (!this.peripheral) return;
-    console.log(`⏹️ disconnect ${this.peripheral.advertisement.localName ?? this.peripheral.id}`);
-    await disconnectQuietly(this.peripheral);
-    this.peripheral = undefined;
-    this.services = [];
-    this.writable = undefined;
+    const peripheral = this.peripheral;
+    if (!peripheral) return;
+    console.log(`⏹️ disconnect ${peripheral.advertisement.localName ?? peripheral.id}`);
+    try {
+      if (peripheral.state !== "disconnected") {
+        let onDisconnect: (() => void) | undefined;
+        try {
+          await withBleTimeout(new Promise<void>((resolve) => {
+            onDisconnect = resolve;
+            peripheral.once("disconnect", onDisconnect);
+            peripheral.disconnect();
+          }), BLE_DISCONNECT_TIMEOUT_MS, "disconnecting display");
+        } finally {
+          if (onDisconnect) peripheral.removeListener("disconnect", onDisconnect);
+        }
+      }
+    } finally {
+      if (this.peripheral === peripheral) this.clearTransport();
+    }
   }
 
   isConnected(): boolean {
     return this.peripheral?.state === "connected";
   }
 
-  private handleTransportLost(message: string): void {
-    if (!this.peripheral) return;
-    console.log(`⚠️ ${message}`);
+  private clearTransport(): void {
+    if (this.peripheral && this.onPeripheralDisconnect) {
+      this.peripheral.removeListener("disconnect", this.onPeripheralDisconnect);
+    }
+    this.onPeripheralDisconnect = undefined;
     this.peripheral = undefined;
     this.services = [];
     this.writable = undefined;
+  }
+
+  private handleTransportLost(message: string): void {
+    if (!this.peripheral) return;
+    console.log(`⚠️ ${message}`);
+    this.clearTransport();
     this.options.onDisconnect?.();
   }
 
@@ -362,7 +409,12 @@ export class CoolLedUxDisplay {
 
   private async getWritableCharacteristics(): Promise<WritableCharacteristic[]> {
     const peripheral = this.requirePeripheral();
-    if (this.services.length === 0) this.services = await discoverServices(peripheral);
+    const session = this.onPeripheralDisconnect;
+    if (this.services.length === 0) {
+      const services = await discoverServices(peripheral);
+      if (this.onPeripheralDisconnect !== session || !this.isConnected()) throw new Error("Display disconnected during service discovery");
+      this.services = services;
+    }
 
     const candidates: WritableCharacteristic[] = [];
     for (const service of this.services) {
@@ -378,7 +430,9 @@ export class CoolLedUxDisplay {
 
   private async getWritableCharacteristic(): Promise<WritableCharacteristic> {
     if (this.writable && this.peripheral?.state === "connected") return this.writable;
+    const session = this.onPeripheralDisconnect;
     const writable = await this.getWritableCharacteristics();
+    if (this.onPeripheralDisconnect !== session || !this.isConnected()) throw new Error("Display disconnected during characteristic discovery");
     if (writable.length === 0) throw new Error("No writable BLE characteristics were discovered on the display.");
     this.writable = writable[0];
     return this.writable;
@@ -488,6 +542,20 @@ async function findPeripheral(options: { deviceName: string; deviceId?: string }
       reject(error);
     });
   });
+}
+
+async function withBleTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out ${label} after ${timeoutMs}ms`)), timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function connectDiscoveredPeripheral(peripheral: Peripheral): Promise<void> {

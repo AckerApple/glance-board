@@ -12,6 +12,7 @@ import { ICloudCalendarService } from "../providers/icloud-calendar-service.js";
 import { DisplayItemConfig, NormalizedDisplayCard, NormalizedGameScore } from "./types.js";
 import { calendarStatusToGameStatus } from "../providers/calendar-display-provider.js";
 import { sanitizeDisplayText } from "../matrix/text-sanitizer.js";
+import { CHAMPIONSHIP_NAMES } from "./championships.js";
 
 export class DisplayItemResolver {
   constructor(
@@ -136,6 +137,8 @@ function titleForConfig(config: DisplayItemConfig): string {
   if (config.type === "date-time") return "DATE TIME";
   if (config.type === "google-calendar-next-event") return sanitizeDisplayText(`Calendar ${Number(config.eventIndex ?? 0) + 1}`);
   if (config.type === "icloud-calendar-next-event") return sanitizeDisplayText(`iCloud ${Number(config.eventIndex ?? 0) + 1}`);
-  const parts = [config.league?.toUpperCase(), config.mode === "finals" ? "Finals" : config.team, config.type === "sports-live-score" ? "Live" : "Next"];
+  if (config.league === "banana-ball") return sanitizeDisplayText(`${config.teamName ?? "Banana Ball"} Next`);
+  const subject = config.mode === "finals" && config.league ? [CHAMPIONSHIP_NAMES[config.league]] : [config.league?.toUpperCase(), config.team];
+  const parts = [...subject, config.type === "sports-live-score" ? "Live" : "Next"];
   return sanitizeDisplayText(parts.filter(Boolean).join(" "));
 }

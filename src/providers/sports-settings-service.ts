@@ -1,6 +1,8 @@
 import { isBuiltInDisplayItemId, loadDisplayItemsConfig, saveDisplayItemsConfig } from "../rotation/display-config.js";
 import { readJsonFile, writeJsonFile } from "../server/local-config.js";
-import type { DisplayItemConfig, DisplayItemsConfig, SportsLeague } from "../rotation/types.js";
+import { CHAMPIONSHIP_ITEMS } from "../rotation/championships.js";
+import type { DisplayItemConfig, DisplayItemsConfig, EspnLeague, SportsLeague } from "../rotation/types.js";
+import { BANANA_BALL_TEAMS } from "./banana-ball.js";
 
 export interface SportsTeam { league: SportsLeague; id: string; name: string; abbreviation: string }
 const legacyIds: Partial<Record<SportsLeague, string>> = { nfl: "miami-dolphins-next", mlb: "miami-marlins-next" };
@@ -11,8 +13,9 @@ export const FAVORITE_TEAMS: SportsTeam[] = [
   { league: "nhl", id: "26", name: "Florida Panthers", abbreviation: "FLA" },
   { league: "mlb", id: "28", name: "Miami Marlins", abbreviation: "MIA" }
 ];
-const sports: Record<SportsLeague, string> = { nfl: "football", nba: "basketball", nhl: "hockey", mlb: "baseball" };
-export function isSportsLeague(value: unknown): value is SportsLeague { return typeof value === "string" && Object.hasOwn(sports, value); }
+export const SUGGESTED_TEAMS = [...FAVORITE_TEAMS, ...BANANA_BALL_TEAMS.slice(0, 2)];
+const sports: Record<EspnLeague, string> = { nfl: "football", nba: "basketball", nhl: "hockey", mlb: "baseball" };
+export function isSportsLeague(value: unknown): value is SportsLeague { return value === "banana-ball" || (typeof value === "string" && Object.hasOwn(sports, value)); }
 export function isSportsItem(item: DisplayItemConfig): boolean { return item.type === "sports-live-score" || item.type === "sports-next-game"; }
 export function isTeamItem(item: DisplayItemConfig, team: SportsTeam): boolean {
   return isSportsItem(item) && item.league === team.league && (item.teamId ? item.teamId === team.id : item.team?.toUpperCase() === team.abbreviation.toUpperCase());
@@ -51,7 +54,7 @@ export class SportsSettingsService {
     const selected = new Map<string, SportsTeam>();
     for (const item of config.items.filter(isSportsItem)) {
       if (!item.league || (!item.teamId && !item.team)) continue;
-      const known = FAVORITE_TEAMS.find(team => isTeamItem(item, team));
+      const known = [...FAVORITE_TEAMS, ...BANANA_BALL_TEAMS].find(team => isTeamItem(item, team));
       const id = item.teamId ?? known?.id;
       // Legacy unknown abbreviation-only cards remain editable below. The
       // catalog can upgrade them when that team is added, without duplicating.
@@ -63,6 +66,7 @@ export class SportsSettingsService {
   }
 
   async teams(league: SportsLeague): Promise<SportsTeam[]> {
+    if (league === "banana-ball") return BANANA_BALL_TEAMS;
     const cached = this.cache.get(league);
     if (cached && cached.expires > Date.now()) return cached.teams;
     const response = await this.fetchImpl(`https://site.api.espn.com/apis/site/v2/sports/${sports[league]}/${league}/teams?limit=1000`, { signal: AbortSignal.timeout(10000), headers: { accept: "application/json" } });
@@ -74,6 +78,17 @@ export class SportsSettingsService {
     if (!teams.length) throw new Error("Team directory returned no teams. Try again.");
     this.cache.set(league, { teams, expires: Date.now() + 24 * 60 * 60_000 });
     return teams;
+  }
+
+  async setChampionshipEnabled(ids: string[], enabled: boolean): Promise<void> {
+    await this.mutate(async config => {
+      const restored = CHAMPIONSHIP_ITEMS.filter(item => ids.includes(item.id) && !config.items.some(existing => existing.id === item.id));
+      return {
+        ...config,
+        excludedBuiltInIds: config.excludedBuiltInIds?.filter(id => !ids.includes(id)),
+        items: [...config.items, ...restored].map(item => ids.includes(item.id) ? { ...item, enabled } : item)
+      };
+    });
   }
 
   async add(league: SportsLeague, id: string): Promise<void> {
@@ -99,7 +114,8 @@ export class SportsSettingsService {
     // Upgrade legacy abbreviation-based entries in place, retaining IDs,
     // category, enabled state and every unrelated display configuration.
     config.items = config.items.map(item => isTeamItem(item, team) ? { ...item, teamId: team.id, teamName: team.name } : item);
-    for (const type of ["sports-live-score", "sports-next-game"] as const) {
+    const types = team.league === "banana-ball" ? ["sports-next-game"] as const : ["sports-live-score", "sports-next-game"] as const;
+    for (const type of types) {
       if (config.items.some(item => isTeamItem(item, team) && item.type === type && !item.mode)) continue;
       config.items.push({ id: type === "sports-next-game" && wasExcluded && legacyId && !config.items.some(item => item.id === legacyId) ? legacyId : `sports-${team.league}-${team.id}-${type === "sports-live-score" ? "live" : "next"}`, enabled: true, categoryId: "sports", type, league: team.league, team: team.abbreviation, teamId: team.id, teamName: team.name });
     }
