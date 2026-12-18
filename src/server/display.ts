@@ -1,4 +1,4 @@
-import { CoolLedUxDisplay } from "../hardware/coolleduX/CoolLedUxDisplay.js";
+import { CoolLedUxDisplay, DisplayTransportChanged } from "../hardware/coolleduX/CoolLedUxDisplay.js";
 import { buildScrollDownFrames } from "../matrix/animation.js";
 import { createMatrix16x96, drawText, PixelMatrix, setPixel } from "../matrix/core16x96.js";
 import { renderDisplayCardToDisplayMatrix16x96, renderNbaDisplayModeToDisplayMatrix16x96 } from "../matrix/matrix.js";
@@ -66,6 +66,7 @@ export class DotMatrixController {
   private displayOperationQueue: Promise<void> = Promise.resolve();
   private operationSequence = 0;
   private connectionGeneration = 0;
+  private paintedGeneration: number | undefined;
   private manualDisconnectInFlight = false;
   private readonly unexpectedDisconnectListeners: Array<(status: DotMatrixStatus) => void> = [];
 
@@ -170,9 +171,7 @@ export class DotMatrixController {
         this.status = "connected";
         this.lastMessage = this.sleeping ? "💤 Scheduled sleep" : "⏰ Scheduled wake";
       } catch (error) {
-        await this.failSend("Sleep blank", error);
-        this.status = "error";
-        this.lastMessage = error instanceof Error ? error.message : String(error);
+        return this.failSend(operation, "Sleep blank", error);
       }
       return this.snapshot();
     });
@@ -200,22 +199,26 @@ export class DotMatrixController {
   }
 
   private async connectOnce(): Promise<DotMatrixStatus> {
+    this.refreshConnectionStatus();
+    if (this.isConnectedOrSending()) return this.snapshot();
+    const generation = this.connectionGeneration;
     try {
-      this.refreshConnectionStatus();
-      if (this.status === "connected") return this.snapshot();
-      this.manualDisconnectInFlight = false;
       this.status = "connecting";
       this.lastMessage = "🔌 Connecting";
       await this.display.connect();
+      if (generation !== this.connectionGeneration) return this.failedSnapshot("Display connection changed");
       this.status = "connected";
       this.lastMessage = "✅ ⚡️ Screen connected";
       this.blankedGeneration = undefined;
       if (this.sleeping) return this.blankForSleep();
     } catch (error) {
-      warnWithClock("⚠️ display connect failed", error instanceof Error ? error.message : error);
-      await this.display.disconnect().catch(() => undefined);
-      this.status = "error";
-      this.lastMessage = error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
+      warnWithClock("⚠️ display connect failed", message);
+      if (generation === this.connectionGeneration) {
+        this.status = "error";
+        this.lastMessage = message;
+      }
+      return this.failedSnapshot(message);
     }
 
     return this.snapshot();
@@ -223,11 +226,11 @@ export class DotMatrixController {
 
   async disconnect(): Promise<DotMatrixStatus> {
     this.manualDisconnectInFlight = true;
+    this.connectionGeneration += 1;
+    this.status = "idle";
+    this.lastMessage = "⏹️ Disconnected";
     try {
       await this.display.disconnect();
-      this.connectionGeneration += 1;
-      this.status = "idle";
-      this.lastMessage = "⏹️ Disconnected";
       return this.snapshot();
     } finally {
       this.manualDisconnectInFlight = false;
@@ -240,6 +243,7 @@ export class DotMatrixController {
 
   private async sendGameNow(operation: DisplayOperation, game: NormalizedGameScore, mode: NbaDisplayMode = "live_score"): Promise<DotMatrixStatus> {
     try {
+      if (!this.display.isConnected() && !(await this.connectForSend(operation))) return this.snapshot();
       this.status = "sending";
       this.lastMessage = "✏️ NBA score";
       await this.display.sendMatrix(renderNbaDisplayModeToDisplayMatrix16x96(mode, game), game.displayLines.join(" "));
@@ -247,10 +251,9 @@ export class DotMatrixController {
       this.status = "connected";
       this.lastSentAt = new Date().toISOString();
       this.lastMessage = "✅ NBA score sent";
+      this.paintedGeneration = operation.connectionGeneration;
     } catch (error) {
-      await this.failSend("NBA send", error);
-      this.status = "error";
-      this.lastMessage = error instanceof Error ? error.message : String(error);
+      return this.failSend(operation, "NBA send", error);
     }
 
     return this.snapshot();
@@ -262,6 +265,7 @@ export class DotMatrixController {
 
   private async sendCardNow(operation: DisplayOperation, card: NormalizedDisplayCard): Promise<DotMatrixStatus> {
     try {
+      if (!this.display.isConnected() && !(await this.connectForSend(operation))) return this.snapshot();
       this.status = "sending";
       this.lastMessage = `✏️ ${card.title}`;
       await this.display.sendMatrix(renderDisplayCardToDisplayMatrix16x96(card), card.readableLines.join(" "));
@@ -269,10 +273,9 @@ export class DotMatrixController {
       this.status = "connected";
       this.lastSentAt = new Date().toISOString();
       this.lastMessage = `✅ ${card.title}`;
+      this.paintedGeneration = operation.connectionGeneration;
     } catch (error) {
-      await this.failSend(`${card.title} send`, error);
-      this.status = "error";
-      this.lastMessage = error instanceof Error ? error.message : String(error);
+      return this.failSend(operation, `${card.title} send`, error);
     }
 
     return this.snapshot();
@@ -284,8 +287,14 @@ export class DotMatrixController {
   }
 
   private async sendCardTransitionNow(operation: DisplayOperation, current: NormalizedDisplayCard | undefined, next: NormalizedDisplayCard, pace: TransitionPace = "normal", displaySeconds = 3): Promise<DotMatrixStatus> {
+    // Do not animate from whatever program the panel retained after link loss.
+    // A successful static paint establishes the new connection's first frame.
+    if (operation.connectionGeneration > 0 && this.paintedGeneration !== operation.connectionGeneration) {
+      return this.sendCardNow(operation, next);
+    }
     if (!current) {
       try {
+        if (!this.display.isConnected() && !(await this.connectForSend(operation))) return this.snapshot();
         this.status = "sending";
         this.lastMessage = `✏️ ${next.title}`;
         const nextMatrix = renderDisplayCardToDisplayMatrix16x96(next);
@@ -294,16 +303,16 @@ export class DotMatrixController {
         this.status = "connected";
         this.lastSentAt = new Date().toISOString();
         this.lastMessage = `✅ ${next.title}`;
+        this.paintedGeneration = operation.connectionGeneration;
       } catch (error) {
-        await this.failSend(`${next.title} startup`, error);
-        this.status = "error";
-        this.lastMessage = error instanceof Error ? error.message : String(error);
+        return this.failSend(operation, `${next.title} startup`, error);
       }
 
       return this.snapshot();
     }
 
     try {
+      if (!this.display.isConnected() && !(await this.connectForSend(operation))) return this.snapshot();
       this.status = "sending";
       this.lastMessage = `✏️ ${current.title} → ${next.title}`;
       const currentMatrix = renderDisplayCardToDisplayMatrix16x96(current);
@@ -313,26 +322,43 @@ export class DotMatrixController {
       this.status = "connected";
       this.lastSentAt = new Date().toISOString();
       this.lastMessage = `✅ ${next.title}`;
+      this.paintedGeneration = operation.connectionGeneration;
     } catch (error) {
-      await this.failSend(`${current.title} → ${next.title} send`, error);
-      this.status = "error";
-      this.lastMessage = error instanceof Error ? error.message : String(error);
+      return this.failSend(operation, `${current.title} → ${next.title} send`, error);
     }
 
     return this.snapshot();
   }
 
-  private async runDisplayOperation<T>(label: string, operation: (operation: DisplayOperation) => Promise<T>): Promise<T> {
+  private async connectForSend(operation: DisplayOperation): Promise<boolean> {
+    // A manual send can start during reconnect. Do not tell status polling a
+    // write is in progress until the transport actually exists.
+    this.status = "connecting";
+    await this.display.connect();
+    this.assertOperationCurrent(operation);
+    if (!this.sleeping) return true;
+    this.status = "connected";
+    // Sleep could have started while acquiring the link. This send owns the
+    // operation queue, so enqueue the blank without waiting on that queue.
+    void this.blankForSleep();
+    return false;
+  }
+
+  private async runDisplayOperation(label: string, operation: (operation: DisplayOperation) => Promise<DotMatrixStatus>): Promise<DotMatrixStatus> {
+    const currentOperation: DisplayOperation = {
+      id: ++this.operationSequence,
+      label,
+      connectionGeneration: this.connectionGeneration
+    };
     const run = async () => {
-      const currentOperation: DisplayOperation = {
-        id: ++this.operationSequence,
-        label,
-        connectionGeneration: this.connectionGeneration
-      };
+      if (currentOperation.connectionGeneration !== this.connectionGeneration) {
+        logWithClock(`🎬 op#${currentOperation.id} cancelled before send`);
+        return this.failedSnapshot("Display connection changed before send");
+      }
       logWithClock(`🎬 op#${currentOperation.id} start ${currentOperation.label}`);
       try {
         const result = await operation(currentOperation);
-        if (this.isOperationCurrent(currentOperation)) logWithClock(`🎬 op#${currentOperation.id} done ${currentOperation.label}`);
+        if (result.status !== "error" && this.isOperationCurrent(currentOperation)) logWithClock(`🎬 op#${currentOperation.id} done ${currentOperation.label}`);
         return result;
       } catch (error) {
         if (error instanceof DisplayOperationCancelled) {
@@ -364,6 +390,7 @@ export class DotMatrixController {
     const transitionFrames = frames.slice(1);
     if (TRANSITION_UPLOAD_MODE === "sequence") {
       await this.display.sendMatrixSequence(transitionFrames, label, TRANSITION_FRAME_DELAY_MS);
+      this.assertOperationCurrent(operation);
       await this.display.confirmMatrix(nextMatrix, `${label} confirm`, FINAL_FRAME_CONFIRM_DELAY_MS);
       return;
     }
@@ -436,14 +463,30 @@ export class DotMatrixController {
     }
   }
 
-  private async failSend(label: string, error: unknown): Promise<void> {
-    if (error instanceof DisplayOperationCancelled) {
-      warnWithClock(`⚠️ ${label} cancelled`, error.message);
-      return;
+  private async failSend(operation: DisplayOperation, label: string, error: unknown): Promise<DotMatrixStatus> {
+    const message = error instanceof Error ? error.message : String(error);
+    if (operation.connectionGeneration !== this.connectionGeneration ||
+        error instanceof DisplayOperationCancelled || error instanceof DisplayTransportChanged) {
+      // The caller must see a failure and not advance rotation. Leave the
+      // status and transport of a newer connection alone.
+      warnWithClock(`⚠️ ${label} cancelled`, message);
+      if (operation.connectionGeneration === this.connectionGeneration && !this.display.isConnected()) {
+        this.connectionGeneration += 1;
+        this.status = "error";
+        this.lastMessage = message;
+      }
+      return this.failedSnapshot(message);
     }
-    warnWithClock(`⚠️ ${label} failed; disconnecting display`, error instanceof Error ? error.message : error);
-    await this.display.disconnect().catch(() => undefined);
+    warnWithClock(`⚠️ ${label} failed; disconnecting display`, message);
     this.connectionGeneration += 1;
+    this.status = "error";
+    this.lastMessage = message;
+    await this.display.disconnect().catch(() => undefined);
+    return this.failedSnapshot(message);
+  }
+
+  private failedSnapshot(lastMessage: string): DotMatrixStatus {
+    return { ...this.snapshot(), status: "error", lastMessage };
   }
 
   private isOperationCurrent(operation: DisplayOperation): boolean {

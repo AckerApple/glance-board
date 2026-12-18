@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DotMatrixController, DotMatrixDisplayHardware } from "../src/server/display.js";
 import { PixelMatrix } from "../src/matrix/core16x96.js";
-import { NormalizedGameScore } from "../src/rotation/types.js";
+import { NormalizedDisplayCard, NormalizedGameScore } from "../src/rotation/types.js";
 
 class FakeDisplay implements DotMatrixDisplayHardware {
   intensity = 1;
@@ -12,6 +12,7 @@ class FakeDisplay implements DotMatrixDisplayHardware {
   onDisconnect: (() => void) | undefined;
   sendMatrixImpl: () => Promise<void> = async () => undefined;
   frames: PixelMatrix[] = [];
+  animationCalls = 0;
 
   async connect(): Promise<void> {
     this.connectCalls += 1;
@@ -34,9 +35,9 @@ class FakeDisplay implements DotMatrixDisplayHardware {
 
   async sendMatrixQuick(_matrix: PixelMatrix, _label?: string): Promise<void> {}
 
-  async sendMatrices(_matrices: PixelMatrix[], _label?: string, _frameDelayMs?: number | number[]): Promise<void> {}
+  async sendMatrices(_matrices: PixelMatrix[], _label?: string, _frameDelayMs?: number | number[]): Promise<void> { this.animationCalls++; }
 
-  async sendMatrixSequence(_matrices: PixelMatrix[], _label?: string, _frameDelayMs?: number): Promise<void> {}
+  async sendMatrixSequence(_matrices: PixelMatrix[], _label?: string, _frameDelayMs?: number): Promise<void> { this.animationCalls++; }
 
   async confirmMatrix(_matrix: PixelMatrix, _label?: string, _delayMs?: number): Promise<void> {}
 
@@ -169,5 +170,51 @@ function testGame(): NormalizedGameScore {
     awayTeam: { name: "Away", abbreviation: "AWY", score: 1 },
     homeTeam: { name: "Home", abbreviation: "HME", score: 2 },
     displayLines: ["AWY 1", "HME 2"]
+  };
+}
+
+test("cancelled send fails its caller without changing the status of the recovered link", async () => {
+  const fake = new FakeDisplay();
+  const controller = createController(fake);
+  await controller.connect();
+
+  let rejectOld!: (error: Error) => void;
+  fake.sendMatrixImpl = () => new Promise((_resolve, reject) => { rejectOld = reject; });
+  const oldSend = controller.sendGame(testGame());
+  await Promise.resolve();
+  const oldQueued = controller.sendGame(testGame());
+
+  fake.triggerUnexpectedDisconnect();
+  assert.equal((await controller.connect()).status, "connected");
+  fake.sendMatrixImpl = async () => {};
+  rejectOld(new Error("old write failed after reconnect"));
+  assert.equal((await oldSend).status, "error");
+  assert.equal((await oldQueued).status, "error");
+  assert.equal(fake.frames.length, 1);
+  assert.equal(controller.snapshot().status, "connected");
+  assert.equal(fake.disconnectCalls, 0);
+});
+
+test("first post-reconnect rotation paints a static card before resuming transitions", async () => {
+  const fake = new FakeDisplay();
+  const controller = createController(fake);
+  await controller.connect();
+  await controller.sendCard(testCard("before"));
+
+  fake.triggerUnexpectedDisconnect();
+  await controller.connect();
+  assert.equal((await controller.sendCardTransition(testCard("before"), testCard("redraw"))).status, "connected");
+  assert.equal(fake.frames.length, 2);
+  assert.equal(fake.animationCalls, 0);
+  assert.ok(fake.frames[1].flat().some(pixel => pixel !== "off"));
+
+  assert.equal((await controller.sendCardTransition(testCard("redraw"), testCard("next"))).status, "connected");
+  assert.equal(fake.animationCalls, 1);
+});
+
+function testCard(id: string): NormalizedDisplayCard {
+  return {
+    id, type: "date-time", enabled: true, title: id, status: "no_game",
+    readableLines: [id], matrixLines: [id]
   };
 }

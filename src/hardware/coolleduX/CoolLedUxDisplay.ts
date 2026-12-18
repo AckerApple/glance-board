@@ -105,12 +105,21 @@ const BLE_AUDIT = process.env.GLANCEBOARD_BLE_AUDIT === "true";
 const BLE_DISCOVERY_TIMEOUT_MS = 10_000;
 const BLE_DISCONNECT_TIMEOUT_MS = 3_000;
 
+export class DisplayTransportChanged extends Error {
+  constructor() {
+    super("Bluetooth display connection changed during send or connection setup");
+  }
+}
+
 export class CoolLedUxDisplay {
   private peripheral: Peripheral | undefined;
   private onPeripheralDisconnect: (() => void) | undefined;
   private services: Service[] = [];
   private writable: WritableCharacteristic | undefined;
   private uploadQueue: Promise<void> = Promise.resolve();
+  private connectPromise: Promise<void> | undefined;
+  private disconnectPromise: Promise<void> | undefined;
+  private transportGeneration = 0;
   intensity = 1;
 
   constructor(
@@ -149,16 +158,35 @@ export class CoolLedUxDisplay {
   }
 
   async connect(): Promise<void> {
-    if (this.peripheral?.state === "connected") return;
+    if (this.disconnectPromise) await this.disconnectPromise;
+    if (this.connectPromise) return this.connectPromise;
+    if (this.isConnected()) return;
+    if (this.peripheral) this.handleTransportLost("display connection is no longer active");
+    const pending = this.connectOnce(this.transportGeneration);
+    this.connectPromise = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.connectPromise === pending) this.connectPromise = undefined;
+    }
+  }
+
+  private async connectOnce(generation: number): Promise<void> {
     const peripheral = await this.locatePeripheral(this.options);
+    this.assertTransport(generation, false);
     const name = peripheral.advertisement.localName ?? peripheral.id;
     console.log(`🔌 connect ${name} rssi=${peripheral.rssi}`);
     // After host sleep Noble can rediscover a peripheral it still considers
     // connected, even though we discarded the old transport and GATT handles.
     // Calling connect() on that object only produces "Peripheral already connected".
     const reuseLink = peripheral.state === "connected";
-    if (!reuseLink) await connectDiscoveredPeripheral(peripheral);
-    this.clearTransport();
+    if (!reuseLink) {
+      await connectDiscoveredPeripheral(peripheral);
+      if (this.transportGeneration !== generation) {
+        await this.releasePeripheral(peripheral).catch(() => undefined);
+        throw new DisplayTransportChanged();
+      }
+    }
     this.peripheral = peripheral;
     this.onPeripheralDisconnect = () => {
       if (this.peripheral !== peripheral) return;
@@ -170,11 +198,14 @@ export class CoolLedUxDisplay {
       console.log(`🔌 reusing Bluetooth link for ${name}; rediscovering display controls`);
       try {
         await withBleTimeout(this.getWritableCharacteristic(), BLE_DISCOVERY_TIMEOUT_MS, "rediscovering display controls");
-        if (!this.isConnected()) throw new Error("Display disconnected during Bluetooth recovery");
+        this.assertTransport(generation);
       } catch (error) {
-        // An OS connection flag does not prove the link still works. Release it
-        // so the existing retry loop can establish a fresh connection.
-        await this.disconnect().catch(() => undefined);
+        // An OS connection flag does not prove the link still works. Only close
+        // the link if it still belongs to this recovery attempt.
+        if (this.transportGeneration === generation && this.peripheral === peripheral) {
+          this.handleTransportLost(`display Bluetooth recovery failed for ${name}`);
+          await this.releasePeripheral(peripheral).catch(() => undefined);
+        }
         throw error;
       }
     }
@@ -182,24 +213,39 @@ export class CoolLedUxDisplay {
   }
 
   async disconnect(): Promise<void> {
+    if (this.disconnectPromise) return this.disconnectPromise;
     const peripheral = this.peripheral;
-    if (!peripheral) return;
-    console.log(`⏹️ disconnect ${peripheral.advertisement.localName ?? peripheral.id}`);
+    const connecting = this.connectPromise;
+    this.invalidateTransport();
+    const pending = this.disconnectOnce(peripheral, connecting);
+    this.disconnectPromise = pending;
     try {
-      if (peripheral.state !== "disconnected") {
-        let onDisconnect: (() => void) | undefined;
-        try {
-          await withBleTimeout(new Promise<void>((resolve) => {
-            onDisconnect = resolve;
-            peripheral.once("disconnect", onDisconnect);
-            peripheral.disconnect();
-          }), BLE_DISCONNECT_TIMEOUT_MS, "disconnecting display");
-        } finally {
-          if (onDisconnect) peripheral.removeListener("disconnect", onDisconnect);
-        }
-      }
+      await pending;
     } finally {
-      if (this.peripheral === peripheral) this.clearTransport();
+      if (this.disconnectPromise === pending) this.disconnectPromise = undefined;
+    }
+  }
+
+  private async disconnectOnce(peripheral?: Peripheral, connecting?: Promise<void>): Promise<void> {
+    try {
+      if (peripheral) await this.releasePeripheral(peripheral);
+    } finally {
+      await connecting?.catch(() => undefined);
+    }
+  }
+
+  private async releasePeripheral(peripheral: Peripheral): Promise<void> {
+    if (peripheral.state === "disconnected") return;
+    console.log(`⏹️ disconnect ${peripheral.advertisement.localName ?? peripheral.id}`);
+    let onDisconnect: (() => void) | undefined;
+    try {
+      await withBleTimeout(new Promise<void>((resolve) => {
+        onDisconnect = resolve;
+        peripheral.once("disconnect", onDisconnect);
+        peripheral.disconnect();
+      }), BLE_DISCONNECT_TIMEOUT_MS, "disconnecting display");
+    } finally {
+      if (onDisconnect) peripheral.removeListener("disconnect", onDisconnect);
     }
   }
 
@@ -207,7 +253,8 @@ export class CoolLedUxDisplay {
     return this.peripheral?.state === "connected";
   }
 
-  private clearTransport(): void {
+  private invalidateTransport(): void {
+    this.transportGeneration += 1;
     if (this.peripheral && this.onPeripheralDisconnect) {
       this.peripheral.removeListener("disconnect", this.onPeripheralDisconnect);
     }
@@ -218,10 +265,16 @@ export class CoolLedUxDisplay {
   }
 
   private handleTransportLost(message: string): void {
-    if (!this.peripheral) return;
+    if (!this.peripheral && !this.connectPromise) return;
     console.log(`⚠️ ${message}`);
-    this.clearTransport();
+    this.invalidateTransport();
     this.options.onDisconnect?.();
+  }
+
+  private assertTransport(generation: number, requireConnected = true): void {
+    if (generation !== this.transportGeneration || (requireConnected && !this.isConnected())) {
+      throw new DisplayTransportChanged();
+    }
   }
 
   async inspect(): Promise<InspectionResult> {
@@ -299,31 +352,39 @@ export class CoolLedUxDisplay {
     for (const matrix of matrices) assertMatrix16x96(matrix);
 
     console.log(`🎞️ ${label} frames=${matrices.length} upload=sequence delay=${frameDelayMs}ms`);
+    const generation = this.transportGeneration;
     const uploads = matrices.map((matrix) => buildMatrixProgramUpload(matrix, this.intensity));
     for (let index = 0; index < uploads.length; index += 1) {
-      await this.sendUpload(uploads[index], `${label} ${index + 1}/${uploads.length}`, ANIMATION_UPLOAD_OPTIONS);
+      await this.sendUpload(uploads[index], `${label} ${index + 1}/${uploads.length}`, ANIMATION_UPLOAD_OPTIONS, generation);
       if (index < uploads.length - 1) await sleepMs(frameDelayMs);
     }
   }
 
   async confirmMatrix(matrix: PixelMatrix, label = "matrix confirm", delayMs = 500): Promise<void> {
     assertMatrix16x96(matrix);
+    const generation = this.transportGeneration;
     if (delayMs > 0) await sleepMs(delayMs);
-    await this.sendUpload(buildMatrixProgramUpload(matrix, this.intensity), label, ANIMATION_UPLOAD_OPTIONS);
+    await this.sendUpload(buildMatrixProgramUpload(matrix, this.intensity), label, ANIMATION_UPLOAD_OPTIONS, generation);
   }
 
-  private async sendUpload(upload: CoolLedUxUpload, label: string, options: UploadTimingOptions = {}): Promise<void> {
-    const uploadPromise = this.uploadQueue.then(
-      () => this.sendUploadNow(upload, label, options),
-      () => this.sendUploadNow(upload, label, options)
-    );
+  private async sendUpload(upload: CoolLedUxUpload, label: string, options: UploadTimingOptions = {}, generation = this.transportGeneration): Promise<void> {
+    const run = () => this.sendUploadNow(upload, label, options, generation);
+    const uploadPromise = this.uploadQueue.then(run, run);
     this.uploadQueue = uploadPromise.catch(() => undefined);
     return uploadPromise;
   }
 
-  private async sendUploadNow(upload: CoolLedUxUpload, label: string, options: UploadTimingOptions = {}): Promise<void> {
+  private async sendUploadNow(upload: CoolLedUxUpload, label: string, options: UploadTimingOptions, generation: number): Promise<void> {
+    // A queued frame from an old connection must not reconnect or write to
+    // the replacement transport. This also covers the gaps between packets.
+    this.assertTransport(generation, false);
     await this.connect();
-    const candidate = await this.getWritableCharacteristic();
+    this.assertTransport(generation);
+    const candidate = await this.getWritableCharacteristic().catch(error => {
+      this.assertTransport(generation);
+      throw error;
+    });
+    this.assertTransport(generation);
     const quiet = !BLE_AUDIT && (options.quiet === true || !DISPLAY_VERBOSE);
     if (!quiet) console.log(`✏️ char ${candidate.service.uuid}/${candidate.characteristic.uuid}`);
 
@@ -331,31 +392,32 @@ export class CoolLedUxDisplay {
     let notificationBuffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     let onData: ((data: Buffer) => void) | undefined;
     const shouldSubscribe = BLE_AUDIT || options.subscribe !== false;
-    if (shouldSubscribe && canNotify(candidate.characteristic)) {
-      onData = (data) => {
-        notificationBuffer = Buffer.concat([notificationBuffer, data]);
-        const parsed = parseStreamFramesFromBuffer(notificationBuffer);
-        notificationBuffer = parsed.remaining;
-        for (const frame of parsed.frames) {
-          notifications.push(frame);
-          const view = byteView(frame);
-          if (!quiet) console.log(`📨 notify "${label}" len=${frame.length} hex=${view.hex} dec=[${view.decimal.join(",")}]`);
-        }
-      };
-      candidate.characteristic.on("data", onData);
-      try {
-        await subscribeCharacteristic(candidate.characteristic);
-        if (!quiet) console.log(`📨 subscribed "${label}"`);
-      } catch (error) {
-        console.warn(`⚠️ notify subscribe failed "${label}"`, error instanceof Error ? error.message : error);
-      }
-    }
-
-    if (!quiet) console.log(`📤 upload ${upload.compressedLength}B/${upload.rawProgramLength}B packets=${upload.packets.length}`);
-    const writeWithoutResponse = shouldWriteWithoutResponse(candidate.characteristic.properties);
-    if (!quiet) console.log(`📡 write mode "${label}" ${writeWithoutResponse ? "without-response" : "acknowledged"}`);
-    const sendStartedAt = Date.now();
     try {
+      if (shouldSubscribe && canNotify(candidate.characteristic)) {
+        onData = (data) => {
+          notificationBuffer = Buffer.concat([notificationBuffer, data]);
+          const parsed = parseStreamFramesFromBuffer(notificationBuffer);
+          notificationBuffer = parsed.remaining;
+          for (const frame of parsed.frames) {
+            notifications.push(frame);
+            const view = byteView(frame);
+            if (!quiet) console.log(`📨 notify "${label}" len=${frame.length} hex=${view.hex} dec=[${view.decimal.join(",")}]`);
+          }
+        };
+        candidate.characteristic.on("data", onData);
+        try {
+          await withBleTimeout(subscribeCharacteristic(candidate.characteristic), BLE_DISCOVERY_TIMEOUT_MS, "subscribing to display updates");
+          if (!quiet) console.log(`📨 subscribed "${label}"`);
+        } catch (error) {
+          console.warn(`⚠️ notify subscribe failed "${label}"`, error instanceof Error ? error.message : error);
+        }
+      }
+      this.assertTransport(generation);
+
+      if (!quiet) console.log(`📤 upload ${upload.compressedLength}B/${upload.rawProgramLength}B packets=${upload.packets.length}`);
+      const writeWithoutResponse = shouldWriteWithoutResponse(candidate.characteristic.properties);
+      if (!quiet) console.log(`📡 write mode "${label}" ${writeWithoutResponse ? "without-response" : "acknowledged"}`);
+      const sendStartedAt = Date.now();
       const writeDelayMs = options.writeDelayMs ?? 50;
       const packetDelayMs = options.packetDelayMs ?? 300;
       for (let packetIndex = 0; packetIndex < upload.packets.length; packetIndex += 1) {
@@ -364,24 +426,29 @@ export class CoolLedUxDisplay {
         if (!quiet) console.log(`📦 ${packetIndex + 1}/${upload.packets.length} ${packet.length}B ${bleWrites.length} writes`);
         for (let writeIndex = 0; writeIndex < bleWrites.length; writeIndex += 1) {
           const chunk = bleWrites[writeIndex];
+          this.assertTransport(generation);
           try {
             await writeCharacteristic(candidate.characteristic, chunk, writeWithoutResponse);
           } catch (error) {
+            this.assertTransport(generation);
             console.warn(
               `⚠️ write failed "${label}" packet=${packetIndex + 1}/${upload.packets.length} write=${writeIndex + 1}/${bleWrites.length}`,
               error instanceof Error ? error.message : error
             );
             throw error;
           }
+          this.assertTransport(generation);
           if (writeDelayMs > 0) await sleepMs(writeDelayMs);
         }
         if (packetDelayMs > 0) await sleepMs(packetDelayMs);
       }
 
+      this.assertTransport(generation);
       const writeMs = Date.now() - sendStartedAt;
-      console.log(`📤 sent "${label}" ${writeMs}ms ${upload.compressedLength}B/${upload.rawProgramLength}B packets=${upload.packets.length}`);
       const settleMs = options.settleMs ?? 3000;
-      if (settleMs > 0) await new Promise((resolve) => setTimeout(resolve, settleMs));
+      if (settleMs > 0) await sleepMs(settleMs);
+      this.assertTransport(generation);
+      console.log(`📤 sent "${label}" ${writeMs}ms ${upload.compressedLength}B/${upload.rawProgramLength}B packets=${upload.packets.length}`);
       if (!quiet || notifications.length > 0) console.log(`✅ "${label}" notifications=${notifications.length}`);
     } finally {
       if (onData) candidate.characteristic.removeListener("data", onData);
