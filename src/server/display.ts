@@ -7,6 +7,7 @@ import { logWithClock, warnWithClock } from "../hardware/logging.js";
 
 export type DotMatrixConnectionStatus = "idle" | "connecting" | "connected" | "sending" | "error";
 export type TransitionPace = "normal" | "fast";
+export type TransitionUploadMode = "static" | "program" | "sequence";
 
 const TRANSITION_FRAME_DELAY_MS = 70;
 const FAST_TRANSITION_FRAME_DELAY_MS = 45;
@@ -28,7 +29,11 @@ const STARTUP_PROBE_ANIMATION_MS = 3_000;
 const STARTUP_PROBE_FRAME_DELAY_MS = 150;
 const STARTUP_STATIC_SEND_COUNT = 3;
 const STARTUP_STATIC_REPEAT_DELAY_MS = 100;
-const TRANSITION_UPLOAD_MODE = process.env.GLANCEBOARD_TRANSITION_UPLOAD === "sequence" ? "sequence" : "program";
+function transitionUploadMode(value = process.env.GLANCEBOARD_TRANSITION_UPLOAD): TransitionUploadMode {
+  // A completed BLE write is not an appliance render acknowledgement.
+  // Prefer one stable program per slide; animation can be opted into for diagnosis.
+  return value === "program" || value === "sequence" ? value : "static";
+}
 
 export interface DotMatrixStatus {
   status: DotMatrixConnectionStatus;
@@ -55,6 +60,7 @@ export interface DotMatrixDisplayHardware {
 
 export class DotMatrixController {
   private readonly display: DotMatrixDisplayHardware;
+  private readonly transitionMode: TransitionUploadMode;
   private status: DotMatrixConnectionStatus = "idle";
   private lastMessage: string | undefined;
   private lastSentAt: string | undefined;
@@ -74,9 +80,12 @@ export class DotMatrixController {
     private readonly options: {
       deviceName: string;
       deviceId?: string;
+      transitionMode?: TransitionUploadMode;
     },
     displayFactory: (options: { deviceName: string; deviceId?: string; width: number; height: number; onDisconnect: () => void }) => DotMatrixDisplayHardware = (displayOptions) => new CoolLedUxDisplay(displayOptions)
   ) {
+    this.transitionMode = options.transitionMode ?? transitionUploadMode();
+    logWithClock(`🎬 display transition mode: ${this.transitionMode}`);
     this.display = displayFactory({
       deviceName: options.deviceName,
       deviceId: options.deviceId,
@@ -178,7 +187,8 @@ export class DotMatrixController {
   }
 
   minimumTransitionSeconds(): number {
-    if (TRANSITION_UPLOAD_MODE === "sequence") {
+    if (this.transitionMode === "static") return 1;
+    if (this.transitionMode === "sequence") {
       return Math.ceil((DEFAULT_TRANSITION_FRAME_COUNT * TRANSITION_FRAME_DELAY_MS + FINAL_FRAME_CONFIRM_DELAY_MS) / 1000);
     }
 
@@ -287,6 +297,10 @@ export class DotMatrixController {
   }
 
   private async sendCardTransitionNow(operation: DisplayOperation, current: NormalizedDisplayCard | undefined, next: NormalizedDisplayCard, pace: TransitionPace = "normal", displaySeconds = 3): Promise<DotMatrixStatus> {
+    // A single conservative static upload avoids replacing a program while the
+    // panel may still be executing it. No startup animation, repeated confirms,
+    // or sequence writes run in this mode.
+    if (this.transitionMode === "static") return this.sendCardNow(operation, next);
     // Do not animate from whatever program the panel retained after link loss.
     // A successful static paint establishes the new connection's first frame.
     if (operation.connectionGeneration > 0 && this.paintedGeneration !== operation.connectionGeneration) {
@@ -388,7 +402,7 @@ export class DotMatrixController {
       { durationMs: 560, fps: 14 }
     );
     const transitionFrames = frames.slice(1);
-    if (TRANSITION_UPLOAD_MODE === "sequence") {
+    if (this.transitionMode === "sequence") {
       await this.display.sendMatrixSequence(transitionFrames, label, TRANSITION_FRAME_DELAY_MS);
       this.assertOperationCurrent(operation);
       await this.display.confirmMatrix(nextMatrix, `${label} confirm`, FINAL_FRAME_CONFIRM_DELAY_MS);

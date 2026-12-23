@@ -2,7 +2,11 @@
 
 These notes capture the working animation behavior for the 16x96 CoolLEDUX display used by Glanceboard.
 
-## Working Pattern
+## Reliability-first default
+
+Normal startup and rotation now use static slides: one conservative upload each, no startup animation or static confirms. This is a controlled mitigation for recurring white-screen symptoms, not proof of their hardware cause. The animated program behavior documented below is opt-in via `GLANCEBOARD_TRANSITION_UPLOAD=program npm run dev` (or a rebuilt `npm start`). The startup wipe probe also requires an animated mode. The sequence mode is a diagnostic alternative, not the static-only mode.
+
+## Animated Working Pattern
 
 Use an animation program content block (`0x03`) for the transition frames. The animation program should include enough final-frame delay that the destination screen remains stable, then a delayed static graffiti frame (`0x02`) should latch the destination screen after the visible animation has had time to finish.
 

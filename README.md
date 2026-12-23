@@ -133,7 +133,7 @@ LED_DEVICE_ID=your-device-id npm run dev
 
 The browser can connect, send the visible card, control intensity, and resend the current screen every second while auto-send is enabled.
 
-For transition animation protocol notes, timing constraints, fast BLE transport settings, and the working mixed-delay recipe, see [docs/animation.md](docs/animation.md).
+Glanceboard defaults to **static slide changes** (one conservative BLE program upload per slide), avoiding overlapping playback and upload on the display. The startup animation and repeated static confirmations are disabled in this mode. To deliberately re-enable the old animated transition for testing, run `GLANCEBOARD_TRANSITION_UPLOAD=program npm run dev` (or use `npm start` with a rebuilt server). For animation protocol notes, timing constraints, and the alternate sequence mode, see [docs/animation.md](docs/animation.md).
 
 ## Secret Safety
 
